@@ -82,11 +82,18 @@ def log_out(a: AuditLog) -> dict[str, Any]:
     }
 
 
-def event_out(s: Session, e: EconomicEventRow) -> dict[str, Any]:
+def events_out(s: Session, events: list[EconomicEventRow]) -> list[dict[str, Any]]:
+    """Serialize events with one query for the ``processed`` flags (not one per event)."""
+    ids = {e.event_id for e in events}
     processed = (
-        s.scalar(select(func.count()).select_from(TradingSignal).where(TradingSignal.event_id == e.event_id))
-        or 0
+        set(s.scalars(select(TradingSignal.event_id).where(TradingSignal.event_id.in_(ids)).distinct()))
+        if ids
+        else set()
     )
+    return [event_out(e, e.event_id in processed) for e in events]
+
+
+def event_out(e: EconomicEventRow, processed: bool) -> dict[str, Any]:
     return {
         "id": e.id,
         "event_id": e.event_id,
@@ -100,7 +107,7 @@ def event_out(s: Session, e: EconomicEventRow) -> dict[str, Any]:
         "provider": e.provider,
         "origin": e.origin,
         "status": e.status,
-        "processed": bool(processed),
+        "processed": processed,
         "fetched_at": e.fetched_at,
     }
 

@@ -11,7 +11,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
-from app.api.v1.common import PageParams, event_out, log_out, notification_out, paginate
+from app.api.v1.common import PageParams, events_out, log_out, notification_out, paginate
 from app.auth.deps import Principal, current_principal, require_admin
 from app.core.errors import bad_request, not_found
 from app.db.base import get_db, utcnow
@@ -123,7 +123,7 @@ def events(
         q = q.where(EconomicEventRow.scheduled_at >= start)
     if end:
         q = q.where(EconomicEventRow.scheduled_at < end)
-    return [event_out(s, e) for e in s.scalars(q.limit(1000))]
+    return events_out(s, list(s.scalars(q.limit(1000))))
 
 
 @router.get("/news/provider", tags=["news"])

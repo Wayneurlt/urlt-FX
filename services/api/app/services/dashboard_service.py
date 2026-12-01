@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.db.base import utcnow
 from app.models import (
@@ -110,7 +110,8 @@ def _closed_cycles(
         q = q.where(TradingCycle.closed_at >= lo)
     if until is not None:
         q = q.where(TradingCycle.closed_at < until)
-    return list(s.scalars(q.order_by(TradingCycle.closed_at)))
+    # Eager-load legs: callers touch c.legs for every cycle, which is otherwise one query per cycle.
+    return list(s.scalars(q.options(selectinload(TradingCycle.legs)).order_by(TradingCycle.closed_at)))
 
 
 def summary(s: Session, env: Environment) -> dict[str, Any]:
@@ -263,7 +264,7 @@ def summary(s: Session, env: Environment) -> dict[str, Any]:
             .limit(10)
         )
     )
-    from app.api.v1.common import breaker_out, event_out, notification_out
+    from app.api.v1.common import breaker_out, events_out, notification_out
     from app.services.health_service import health_checks
 
     return {
@@ -287,7 +288,7 @@ def summary(s: Session, env: Environment) -> dict[str, Any]:
         "active_breakers": [breaker_out(b) for b in active_breaker_rows(s, env)],
         "recent_alerts": [notification_out(n) for n in alerts],
         "recent_executions": execs,
-        "upcoming_events": [event_out(s, e) for e in events],
+        "upcoming_events": events_out(s, list(events)),
         "health": health_checks(s),
     }
 
