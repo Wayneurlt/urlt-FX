@@ -11,7 +11,7 @@ consuming the same risk budget.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 
 from trading.instruments.conversion import ConversionUnavailable, RateBook
 from trading.instruments.spec import InstrumentSpec
@@ -50,6 +50,7 @@ class PortfolioSnapshot:
     active_breakers: list[ActiveBreaker] = field(default_factory=list)
     consecutive_losses: dict[str, int] = field(default_factory=dict)  # bot_id -> count
     bot_realized_today: dict[str, float] = field(default_factory=dict)  # bot_id -> realized P/L today
+    is_demo: bool = False  # broker reports a demo account (never assumed)
 
 
 @dataclass(frozen=True)
@@ -163,6 +164,19 @@ class RiskEngine:
             else "instrument disabled or not tradable",
         )
 
+        # 2b. weekend: nothing new that could not be closed before the Friday close
+        cutoff = g.friday_entry_cutoff_utc
+        if cutoff is not None:
+            now_utc = p.now.astimezone(UTC)
+            late_friday = now_utc.weekday() == 4 and now_utc.time() >= cutoff
+            add(
+                "weekend_cutoff",
+                not late_friday,
+                f"no new entries on Friday after {cutoff:%H:%M} UTC"
+                if late_friday
+                else "not near the weekend close",
+            )
+
         # 3. quote freshness
         age = (p.now - p.quote.time).total_seconds()
         add(
@@ -223,14 +237,18 @@ class RiskEngine:
 
         planned = sizing.planned_risk if sizing and sizing.volume > 0 else 0.0
 
-        # 7. daily loss
+        # 7. daily loss (may be switched off for demo accounts only)
+        daily_caps = daily_limits_apply(self.config, pf)
         dl = daily_loss(pf.day_start_equity, pf.equity)
         dl_limit = pf.day_start_equity * self.daily_loss_limit_pct(p.environment) / 100
-        add(
-            "daily_loss",
-            dl + planned <= dl_limit + 1e-9,
-            f"daily loss {dl:.2f} + planned {planned:.2f} vs limit {dl_limit:.2f} {pf.account_currency}",
-        )
+        if daily_caps:
+            add(
+                "daily_loss",
+                dl + planned <= dl_limit + 1e-9,
+                f"daily loss {dl:.2f} + planned {planned:.2f} vs limit {dl_limit:.2f} {pf.account_currency}",
+            )
+        else:
+            add("daily_loss", True, f"daily loss limit off for this DEMO account (loss today {dl:.2f})")
 
         # 8. drawdown
         dd = drawdown_pct(pf.peak_equity, pf.equity)
@@ -261,6 +279,20 @@ class RiskEngine:
         else:
             lim = self.config.daily_trading.max_concurrent_trades
             add("concurrent_cycles_bot", len(mine) < lim, f"{len(mine)} open for this bot (limit {lim})")
+        bot_cfg = (
+            self.config.news_volatility
+            if p.bot_kind is BotKind.NEWS_VOLATILITY
+            else self.config.daily_trading
+        )
+        if bot_cfg.max_open_risk_pct is not None:
+            used = sum(i.planned_risk for i in mine)
+            bcap = pf.equity * bot_cfg.max_open_risk_pct / 100
+            add(
+                "bot_open_risk",
+                used + planned <= bcap + 1e-9,
+                f"this bot's open risk {used:.2f} + planned {planned:.2f} vs its own budget {bcap:.2f} "
+                f"{pf.account_currency}",
+            )
 
         # 11. currency risk (aggregates both bots and correlated pairs sharing a currency)
         for ccy in (spec.base_currency, spec.quote_currency):
@@ -298,8 +330,9 @@ class RiskEngine:
         bot_cap = pf.day_start_equity * bot_limit_pct / 100
         add(
             "bot_daily_loss",
-            bot_loss + planned <= bot_cap + 1e-9,
-            f"bot loss today {bot_loss:.2f} + planned {planned:.2f} vs {bot_cap:.2f}",
+            not daily_caps or bot_loss + planned <= bot_cap + 1e-9,
+            f"bot loss today {bot_loss:.2f} + planned {planned:.2f} vs {bot_cap:.2f}"
+            + ("" if daily_caps else " (limit off for this DEMO account)"),
         )
 
         # 14. margin
@@ -359,6 +392,11 @@ class RiskEngine:
         )
 
 
+def daily_limits_apply(cfg: RiskConfig, pf: PortfolioSnapshot) -> bool:
+    """Daily loss caps always apply to real money; they can be switched off only on demo accounts."""
+    return not pf.is_demo or cfg.global_.daily_loss_limits_on_demo
+
+
 def evaluate_halts(cfg: RiskConfig, pf: PortfolioSnapshot, environment: Environment) -> list[tuple[str, str]]:
     """Account-level halt conditions that must trip a durable risk halt.
 
@@ -368,7 +406,7 @@ def evaluate_halts(cfg: RiskConfig, pf: PortfolioSnapshot, environment: Environm
     eng = RiskEngine(cfg)
     dl = daily_loss(pf.day_start_equity, pf.equity)
     lim = pf.day_start_equity * eng.daily_loss_limit_pct(environment) / 100
-    if dl >= lim > 0:
+    if dl >= lim > 0 and daily_limits_apply(cfg, pf):
         out.append(
             (
                 "daily_loss_limit",

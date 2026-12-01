@@ -13,6 +13,7 @@ from app.db.base import utcnow
 from app.models import (
     Bot,
     CircuitBreakerRow,
+    PositionLeg,
     RiskConfigVersion,
     RiskDecisionRow,
     RiskReservation,
@@ -122,6 +123,8 @@ def _unit_for(name: str, annotation: Any) -> str:
         return "pips"
     if name.endswith("_hour_utc"):
         return "hour (UTC)"
+    if name.endswith("_utc"):
+        return "time (UTC)"
     if "policy" in name:
         return "choice"
     if annotation is int:
@@ -399,6 +402,9 @@ def update_risk_state(
     return row
 
 
+SCRATCH_FRACTION = 0.10  # |P/L| within this share of planned risk is neither a win nor a loss
+
+
 def consecutive_losses(s: Session, env: Environment, bot_id: str, since: datetime | None) -> int:
     last_clear = s.scalar(
         select(func.max(CircuitBreakerRow.cleared_at)).where(
@@ -408,7 +414,7 @@ def consecutive_losses(s: Session, env: Environment, bot_id: str, since: datetim
         )
     )
     lo = max([t for t in (since, last_clear) if t is not None], default=None)
-    q = select(TradingCycle.realized_pnl).where(
+    q = select(TradingCycle.realized_pnl, TradingCycle.planned_risk).where(
         TradingCycle.bot_id == bot_id,
         TradingCycle.environment == env.value,
         TradingCycle.active.is_(False),
@@ -418,10 +424,13 @@ def consecutive_losses(s: Session, env: Environment, bot_id: str, since: datetim
     if lo is not None:
         q = q.where(TradingCycle.closed_at >= lo)
     n = 0
-    for pnl in s.scalars(q.order_by(TradingCycle.closed_at.desc()).limit(50)):
-        if pnl <= 0:
+    for pnl, planned in s.execute(q.order_by(TradingCycle.closed_at.desc()).limit(50)):
+        # A result within 10% of the planned risk is a scratch (e.g. a break-even time-out at -$0.02):
+        # it neither counts as a loss nor breaks the streak.
+        scratch = SCRATCH_FRACTION * (planned or 0.0)
+        if pnl < -scratch:
             n += 1
-        else:
+        elif pnl > scratch:
             break
     return n
 
@@ -435,12 +444,35 @@ def bot_realized_since(s: Session, env: Environment, since: datetime | None) -> 
     return {b: float(v) for b, v in s.execute(q.group_by(TradingCycle.bot_id))}
 
 
+def _stops_locked(legs: list[PositionLeg]) -> bool:
+    """True when every open leg's stop is at or beyond its entry: a stop-out can no longer lose."""
+    open_legs = [lg for lg in legs if lg.status == "open"]
+    if not open_legs:
+        return False  # still submitting, or nothing open: keep the reservation
+    for lg in open_legs:
+        if lg.fill_price is None or lg.confirmed_sl is None:
+            return False
+        if (lg.side == "BUY" and lg.confirmed_sl < lg.fill_price) or (
+            lg.side == "SELL" and lg.confirmed_sl > lg.fill_price
+        ):
+            return False
+    return True
+
+
 def open_items(s: Session, env: Environment) -> list[OpenRiskItem]:
-    rows = s.scalars(
-        select(RiskReservation).where(
-            RiskReservation.active.is_(True), RiskReservation.environment == env.value
+    rows = list(
+        s.scalars(
+            select(RiskReservation).where(
+                RiskReservation.active.is_(True), RiskReservation.environment == env.value
+            )
         )
     )
+    legs: dict[str, list[PositionLeg]] = {}
+    if rows:
+        for lg in s.scalars(select(PositionLeg).where(PositionLeg.cycle_id.in_([r.cycle_id for r in rows]))):
+            legs.setdefault(lg.cycle_id, []).append(lg)
+    # A trade whose stop is at break-even or better no longer puts money at risk, so it should
+    # not block new entries (it blocked 3 trades in a day while locked in profit).
     return [
         OpenRiskItem(
             r.bot_id,
@@ -449,7 +481,7 @@ def open_items(s: Session, env: Environment) -> list[OpenRiskItem]:
             r.symbol,
             r.base_currency,
             r.quote_currency,
-            r.planned_risk,
+            0.0 if _stops_locked(legs.get(r.cycle_id, [])) else r.planned_risk,
             r.correlation_group,
         )
         for r in rows
@@ -473,6 +505,7 @@ def portfolio_snapshot(
         active_breakers=active_breakers(s, env),
         consecutive_losses={b: consecutive_losses(s, env, b, state.day_start_at) for b in bots},
         bot_realized_today=bot_realized_since(s, env, state.day_start_at),
+        is_demo=bool(getattr(account, "is_demo", False)),
     )
 
 

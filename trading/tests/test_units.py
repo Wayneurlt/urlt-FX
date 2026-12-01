@@ -397,3 +397,103 @@ def test_loosening_environment_and_instrument_caps_is_detected():
     wider = RiskConfig.model_validate({"instruments": {"EURUSD": {"max_spread_pips": 6}}})
     assert risk_increases(base, wider) == ["instruments.EURUSD.max_spread_pips"]
     assert risk_increases(live_up, base) == []  # tightening needs no confirmation
+
+
+def test_no_new_entries_late_on_friday():
+    """Nothing new is opened into the weekend close (a Friday 20:58 entry was stuck all weekend)."""
+    eng = RiskEngine(RiskConfig())
+    rates = RateBook({"EURUSD": 1.1})
+    for now, ok in (
+        (datetime(2026, 10, 23, 18, 59, tzinfo=UTC), True),  # Friday before the cutoff
+        (datetime(2026, 10, 23, 19, 0, tzinfo=UTC), False),
+        (datetime(2026, 10, 23, 20, 58, tzinfo=UTC), False),
+        (datetime(2026, 10, 22, 20, 58, tzinfo=UTC), True),  # Thursday evening is fine
+    ):
+        quote = q("EURUSD", 1.10000, 1.10010, now)
+        d = eng.evaluate(_proposal(quote=quote, now=now), _pf(), EURUSD, rates)
+        assert d.approved is ok, (now, d.reasons)
+        assert ("weekend_cutoff" in " ".join(d.reasons)) is not ok
+    relaxed = RiskConfig.model_validate({"global": {"friday_entry_cutoff_utc": "20:30"}})
+    assert risk_increases(RiskConfig(), relaxed) == ["global.friday_entry_cutoff_utc"]
+    assert risk_increases(
+        RiskConfig(), RiskConfig.model_validate({"global": {"friday_entry_cutoff_utc": None}})
+    )
+
+
+def test_forex_factory_calendar_parses_caches_and_survives_failed_refresh():
+    from datetime import timedelta
+
+    from trading.news.models import EventOrigin, Impact
+    from trading.news.provider import CalendarUnavailable, ForexFactoryCalendarProvider
+
+    feed = [
+        {
+            "title": "Non-Farm Employment Change",
+            "country": "USD",
+            "date": "2026-11-06T08:30:00-05:00",
+            "impact": "High",
+            "forecast": "120K",
+            "previous": "98K",
+        },
+        {
+            "title": "Daylight Saving Time Shift",
+            "country": "USD",
+            "date": "2026-11-01T02:00:00-05:00",
+            "impact": "Holiday",
+        },
+        {
+            "title": "Building Approvals m/m",
+            "country": "AUD",
+            "date": "2026-11-01T19:30:00-05:00",
+            "impact": "Low",
+        },
+    ]
+    now = [datetime(2026, 11, 2, 7, 0, tzinfo=UTC)]
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if len(calls) > 1:
+            raise OSError("rate limited")
+        return feed
+
+    p = ForexFactoryCalendarProvider(fetch=fetch, clock=lambda: now[0])
+    ev = p.events(datetime(2026, 11, 1, tzinfo=UTC), datetime(2026, 11, 8, tzinfo=UTC))
+    assert [e.name for e in ev] == ["Non-Farm Employment Change", "Building Approvals m/m"]  # holiday skipped
+    nfp = ev[0]
+    assert nfp.scheduled_at == datetime(2026, 11, 6, 13, 30, tzinfo=UTC) and nfp.impact is Impact.HIGH
+    assert nfp.origin is EventOrigin.PROVIDER and nfp.forecast == "120K"
+    p.events(datetime(2026, 11, 1, tzinfo=UTC), datetime(2026, 11, 8, tzinfo=UTC))
+    assert len(calls) == 1  # cached within the hour
+    now[0] += timedelta(hours=2)
+    h = p.health(now[0])  # refresh fails -> last good copy kept
+    assert h.available and "last refresh failed" in h.detail and len(calls) == 2
+
+    def down(url):
+        raise OSError("offline")
+
+    with pytest.raises(CalendarUnavailable):
+        ForexFactoryCalendarProvider(fetch=down).events(
+            datetime(2026, 11, 1, tzinfo=UTC), datetime(2026, 11, 8, tzinfo=UTC)
+        )
+
+
+def test_per_instrument_slippage_limit():
+    """Gold moves in bigger pips; its slippage limit must not be the FX one."""
+    rc = RiskConfig.model_validate({"instruments": {"XAUUSD": {"abnormal_slippage_pips": 20}}})
+    assert rc.global_for("XAUUSD").abnormal_slippage_pips == 20
+    assert rc.global_for("EURUSD").abnormal_slippage_pips == rc.global_.abnormal_slippage_pips == 5.0
+    assert risk_increases(RiskConfig(), rc) == ["instruments.XAUUSD.abnormal_slippage_pips"]
+
+
+def test_daily_loss_limits_can_be_switched_off_on_demo_only():
+    off = RiskConfig.model_validate({"global": {"daily_loss_limits_on_demo": False}})
+    rates = RateBook({"EURUSD": 1.1})
+    losing_day = dict(equity=9_870, balance=9_870)  # already past the default daily cap
+    demo = RiskEngine(off).evaluate(_proposal(), _pf(**losing_day, is_demo=True), EURUSD, rates)
+    assert "daily_loss" not in " ".join(demo.reasons) and "bot_daily_loss" not in " ".join(demo.reasons)
+    real = RiskEngine(off).evaluate(_proposal(), _pf(**losing_day, is_demo=False), EURUSD, rates)
+    assert "daily_loss" in " ".join(real.reasons)  # real money keeps the cap regardless
+    on = RiskEngine(RiskConfig()).evaluate(_proposal(), _pf(**losing_day, is_demo=True), EURUSD, rates)
+    assert "daily_loss" in " ".join(on.reasons)  # default: demo keeps it too
+    assert risk_increases(RiskConfig(), off) == ["global.daily_loss_limits_on_demo"]

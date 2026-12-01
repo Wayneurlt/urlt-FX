@@ -7,6 +7,8 @@ proposal or AI suggestion can exceed.
 
 from __future__ import annotations
 
+import math
+from datetime import time
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -15,10 +17,10 @@ from trading.interfaces.types import Environment
 
 HARD_LIMITS = {
     "max_cycle_risk_pct": 2.0,
-    "max_trade_risk_pct": 2.0,
+    "max_trade_risk_pct": 5.0,  # raised from 2.0 by the account owner (2026-11-19): Gold breakout stops
     "max_daily_loss_pct": 5.0,
     "max_drawdown_pct": 25.0,
-    "max_total_open_risk_pct": 5.0,
+    "max_total_open_risk_pct": 10.0,  # raised from 5.0 by the account owner (2026-11-18): 5% per bot
     "max_concurrent_cycles": 10,
     "max_consecutive_losses": 10,
 }
@@ -54,7 +56,10 @@ class GlobalRiskConfig(_Strict):
         description="Active cycles + daily trades across both bots.",
     )
     max_currency_risk_pct: float = Field(
-        0.75, gt=0, le=5.0, description="Planned risk of all exposure involving one currency, % of equity."
+        0.75,
+        gt=0,
+        le=HARD_LIMITS["max_total_open_risk_pct"],
+        description="Planned risk of all exposure involving one currency, % of equity.",
     )
     max_cycles_per_correlation_group: int = Field(
         2, ge=1, le=10, description="Active cycles per correlation group (e.g. JPY crosses)."
@@ -95,6 +100,22 @@ class GlobalRiskConfig(_Strict):
     unprotected_position_policy: Literal["close"] = Field(
         "close", description="A position without a verified stop is always closed."
     )
+    daily_loss_limits_on_demo: bool = Field(
+        True,
+        description="Enforce daily loss limits on broker DEMO accounts. Off = no daily loss cap while the "
+        "broker reports a demo account; real-money accounts always keep the cap.",
+    )
+    friday_entry_cutoff_utc: time | None = Field(
+        time(19, 0),
+        description="No new entries on Friday at or after this time (UTC), so nothing is opened into "
+        "the weekend close it cannot exit before. Null = off.",
+    )
+
+
+OWN_BUDGET_HELP = (
+    "This bot's own open-risk budget, % of equity. When both bots have one and together they fit "
+    "inside global.max_total_open_risk_pct, neither bot can use up the other's room. Null = shared."
+)
 
 
 class NewsBotRiskConfig(_Strict):
@@ -116,6 +137,9 @@ class NewsBotRiskConfig(_Strict):
         le=HARD_LIMITS["max_daily_loss_pct"],
         description="Bot-level realized daily loss limit, % of daily reference equity.",
     )
+    max_open_risk_pct: float | None = Field(
+        None, gt=0, le=HARD_LIMITS["max_total_open_risk_pct"], description=OWN_BUDGET_HELP
+    )
 
 
 class DailyBotRiskConfig(_Strict):
@@ -134,12 +158,18 @@ class DailyBotRiskConfig(_Strict):
         le=HARD_LIMITS["max_daily_loss_pct"],
         description="Bot-level realized daily loss limit, % of daily reference equity.",
     )
+    max_open_risk_pct: float | None = Field(
+        None, gt=0, le=HARD_LIMITS["max_total_open_risk_pct"], description=OWN_BUDGET_HELP
+    )
 
 
 class InstrumentRiskOverride(_Strict):
     enabled: bool = True
     max_spread_pips: float | None = Field(None, gt=0, le=50)
     max_volume: float | None = Field(None, gt=0)
+    abnormal_slippage_pips: float | None = Field(
+        None, gt=0, le=500, description="Slippage limit for this instrument (e.g. Gold moves in larger pips)."
+    )
 
 
 class EnvironmentLimits(_Strict):
@@ -191,6 +221,11 @@ class RiskConfig(_Strict):
             raise ValueError("daily_trading.max_concurrent_trades cannot exceed global.max_concurrent_cycles")
         if g.max_daily_loss_pct > g.max_drawdown_pct:
             raise ValueError("global.max_daily_loss_pct cannot exceed global.max_drawdown_pct")
+        budgets = (self.news_volatility.max_open_risk_pct, self.daily_trading.max_open_risk_pct)
+        if all(b is not None for b in budgets) and sum(budgets) > g.max_total_open_risk_pct + 1e-9:  # type: ignore[arg-type]
+            raise ValueError(
+                "the bots' own open-risk budgets must add up to no more than global.max_total_open_risk_pct"
+            )
         for k in self.environments:
             Environment(k)
         return self
@@ -198,12 +233,28 @@ class RiskConfig(_Strict):
     def env(self, environment: Environment | str) -> EnvironmentLimits:
         return self.environments.get(str(Environment(environment).value), EnvironmentLimits())
 
+    def abnormal_slippage_pips(self, symbol: str) -> float:
+        o = self.instruments.get(symbol)
+        return (
+            o.abnormal_slippage_pips
+            if o and o.abnormal_slippage_pips
+            else self.global_.abnormal_slippage_pips
+        )
+
+    def global_for(self, symbol: str) -> GlobalRiskConfig:
+        """Global limits with this instrument's overrides applied (what an executor should enforce)."""
+        limit = self.abnormal_slippage_pips(symbol)
+        g = self.global_
+        return (
+            g if limit == g.abnormal_slippage_pips else g.model_copy(update={"abnormal_slippage_pips": limit})
+        )
+
     def max_spread_pips(self, symbol: str) -> float:
         o = self.instruments.get(symbol)
         return o.max_spread_pips if o and o.max_spread_pips else self.global_.default_max_spread_pips
 
     def dump(self) -> dict:
-        return self.model_dump(by_alias=True)
+        return self.model_dump(by_alias=True, mode="json")
 
 
 def risk_increases(before: RiskConfig, after: RiskConfig) -> list[str]:
@@ -266,8 +317,17 @@ def risk_increases(before: RiskConfig, after: RiskConfig) -> list[str]:
     for name, a, b in pairs:
         if b > a:
             loosen.append(name)
+    for section in ("news_volatility", "daily_trading"):  # a budget of None means "no own limit"
+        a, b = (getattr(c, section).max_open_risk_pct for c in (before, after))
+        if (math.inf if b is None else b) > (math.inf if a is None else a):
+            loosen.append(f"{section}.max_open_risk_pct")
     if before.global_.min_margin_level_pct > after.global_.min_margin_level_pct:
         loosen.append("global.min_margin_level_pct")
+    if before.global_.daily_loss_limits_on_demo and not after.global_.daily_loss_limits_on_demo:
+        loosen.append("global.daily_loss_limits_on_demo")
+    fb, fa = before.global_.friday_entry_cutoff_utc, after.global_.friday_entry_cutoff_utc
+    if fb is not None and (fa is None or fa > fb):
+        loosen.append("global.friday_entry_cutoff_utc")
 
     def raised_cap(old: float | None, new: float | None) -> bool:
         # None = no cap. Removing a cap or raising it loosens risk.
@@ -286,6 +346,8 @@ def risk_increases(before: RiskConfig, after: RiskConfig) -> list[str]:
         a_ins = after.instruments.get(sym, InstrumentRiskOverride())
         if before.max_spread_pips(sym) < after.max_spread_pips(sym):
             loosen.append(f"instruments.{sym}.max_spread_pips")
+        if before.abnormal_slippage_pips(sym) < after.abnormal_slippage_pips(sym):
+            loosen.append(f"instruments.{sym}.abnormal_slippage_pips")
         if raised_cap(b_ins.max_volume, a_ins.max_volume):
             loosen.append(f"instruments.{sym}.max_volume")
         if not b_ins.enabled and a_ins.enabled:
