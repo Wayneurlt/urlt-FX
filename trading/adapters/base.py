@@ -55,6 +55,12 @@ class InvalidStop(OrderRejected):
     code = "invalid_stop"
 
 
+class MarketClosed(OrderRejected):
+    """The market for the symbol is closed (weekend or daily break); retry once it reopens."""
+
+    code = "market_closed"
+
+
 class InsufficientMargin(OrderRejected):
     code = "insufficient_margin"
 

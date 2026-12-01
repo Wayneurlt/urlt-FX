@@ -52,6 +52,8 @@ def upsert_broker_spec(s: Session, spec: InstrumentSpec) -> None:
     row = s.get(InstrumentRow, spec.symbol)
     values = {f: getattr(spec, f) for f in _FIELDS}
     values["source"] = "broker"
+    if row is not None and values["correlation_group"] is None:
+        values["correlation_group"] = row.correlation_group  # brokers do not report correlation groups
     if row is None:
         s.add(InstrumentRow(**values))
     else:

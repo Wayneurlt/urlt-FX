@@ -28,7 +28,7 @@ from trading.adapters.base import (
 from trading.execution.base_executor import BaseExecutor, PersistenceError
 from trading.execution.records import CycleRecord, ExecutionStore, IntentStatus, LegRecord, LegStatus
 from trading.instruments.spec import InstrumentSpec
-from trading.interfaces.types import ExitReason
+from trading.interfaces.types import ExitReason, Side
 from trading.market_data.quality import check_quotes_freshness
 from trading.risk.circuit_breakers import BreakerScope, BreakerType
 from trading.risk.config import GlobalRiskConfig
@@ -64,6 +64,42 @@ class DualEntryExecutor(BaseExecutor):
         )
 
     # --- entry ---------------------------------------------------------------
+    def _reprice_leg(self, leg: LegRecord, dist: float) -> None:
+        try:
+            q = self.broker.get_quote(self.spec.name_at_broker)
+        except BrokerError:
+            return  # keep the planned prices; the broker validates the stop
+        if leg.side is Side.BUY:
+            leg.expected_price = q.ask
+            leg.intended_sl = self.spec.round_price(q.ask - dist)
+        else:
+            leg.expected_price = q.bid
+            leg.intended_sl = self.spec.round_price(q.bid + dist)
+
+    def _anchor_to_fill(self, cycle: CycleRecord, leg: LegRecord, dist: float) -> None:
+        """Keep the approved stop distance from the actual fill (a $1.50 stop became $2.98 in a spike)."""
+        if leg.fill_price is None:
+            return
+        sign = leg.side.sign
+        raw = leg.fill_price - sign * dist
+        stop = self.spec.round_price(raw)  # nearest tick: float noise must not shift it a tick
+        if leg.confirmed_sl is not None and self.spec.same_price(stop, leg.confirmed_sl):
+            return
+        if self.modify_stop(cycle, leg, stop, "anchor_to_fill"):
+            leg.intended_sl = stop
+            self.store.event(
+                cycle,
+                "anchor_to_fill",
+                f"{leg.side.value} fill {leg.fill_price}: stop {stop} keeps the approved distance",
+            )
+        else:
+            self.store.event(
+                cycle,
+                "stop_modify_failed",
+                f"could not re-anchor {leg.side.value} stop to the fill; keeping {leg.confirmed_sl}",
+                "warning",
+            )
+
     def open(self, cycle: CycleRecord, plans: list[LegPlan], volume: float) -> CycleRecord:
         """Submit both legs for an already risk-approved cycle in VALIDATING state."""
         if not self.broker.capabilities().hedging:
@@ -91,7 +127,11 @@ class DualEntryExecutor(BaseExecutor):
             cycle.error = "persistence failure before submission; no orders sent"
             return cycle
 
+        distances = {p.side: abs(p.entry - p.stop) for p in plans}
         for leg in cycle.legs:  # submitted back-to-back
+            # Price each leg from a fresh quote: in a spike the first fill can take seconds, and a
+            # stop computed from the old quote may already be through the market ("Invalid stops").
+            self._reprice_leg(leg, distances[leg.side])
             self.submit_leg(cycle, leg)
         self.persist(cycle)
 
@@ -115,10 +155,12 @@ class DualEntryExecutor(BaseExecutor):
             )
             return cycle
 
-        # Every filled leg must have a verified protective stop.
+        # Every filled leg must have a verified protective stop, the approved distance from its fill.
         for leg in cycle.open_legs():
             if not self.verify_stop(cycle, leg):
                 self.handle_unprotected(cycle, leg)
+            else:
+                self._anchor_to_fill(cycle, leg, distances[leg.side])
         self.persist(cycle)
 
         filled = [

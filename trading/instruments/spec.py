@@ -182,6 +182,10 @@ _DEFAULT_SPECS: list[InstrumentSpec] = [
     InstrumentSpec(
         "USDJPY", "USD", "JPY", 3, 0.001, 0.01, 100_000, 0.01, 100, 0.01, 0.0, 0.0, correlation_group="JPY"
     ),
+    # Spot gold: 1.0 lot = 100 oz, quoted to cents. One "pip" is $0.10 (common retail convention).
+    InstrumentSpec(
+        "XAUUSD", "XAU", "USD", 2, 0.01, 0.1, 100, 0.01, 100, 0.01, 0.0, 0.0, correlation_group="METALS"
+    ),
     InstrumentSpec(
         "USDCHF",
         "USD",

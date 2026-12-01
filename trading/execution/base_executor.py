@@ -17,6 +17,7 @@ from trading.adapters.base import (
     BrokerTimeout,
     DealEntry,
     DealReason,
+    MarketClosed,
     OrderRejected,
     OrderRequest,
     OrderResult,
@@ -287,12 +288,14 @@ class BaseExecutor:
         )
         self.close_leg(cycle, leg, ExitReason.UNPROTECTED_POSITION)
 
-    def modify_stop(self, cycle: CycleRecord, leg: LegRecord, new_sl: float, action: str) -> bool:
+    def modify_stop(
+        self, cycle: CycleRecord, leg: LegRecord, new_sl: float, action: str, tp: float | None = None
+    ) -> bool:
         p = self.owned_position(cycle, leg)
         if p is None:
             return False
         try:
-            r = self.broker.modify_stop(p.position_id, new_sl)
+            r = self.broker.modify_stop(p.position_id, new_sl, tp)
         except BrokerError as exc:
             leg.stop_history.append(
                 {"time": self.clock().isoformat(), "sl": new_sl, "action": "error", "reason": str(exc)}
@@ -324,6 +327,19 @@ class BaseExecutor:
             return self.sync_leg(cycle, leg, None)
         try:
             res = self.broker.close_position(p.position_id, None, client_order_id=f"{leg.client_order_id}X")
+        except MarketClosed as exc:
+            # Weekend or daily break: nothing can close until it reopens. Say so once, then keep
+            # retrying quietly each tick (the broker-side stop still protects the position).
+            key = f"close_deferred:{leg.side.value}"
+            if not cycle.management.get(key):
+                cycle.management[key] = self.clock().isoformat()
+                self.store.event(
+                    cycle,
+                    "close_deferred",
+                    f"market closed; {leg.side.value} will be closed when it reopens ({exc})",
+                    "warning",
+                )
+            return False
         except BrokerError as exc:
             self.store.event(
                 cycle, "close_failed", f"close of {leg.side.value} failed ({exc.code}): {exc}", "critical"
@@ -334,6 +350,40 @@ class BaseExecutor:
             cycle, "position_closed", f"{leg.side.value} closed ({reason.value}) at {res.fill_price}"
         )
         return self.sync_leg(cycle, leg, None, default_reason=reason)
+
+    def _restore_stop(self, cycle: CycleRecord, leg: LegRecord, p: Position) -> None:
+        assert leg.confirmed_sl is not None
+        wanted = leg.confirmed_sl
+        try:
+            r = self.broker.modify_stop(p.position_id, wanted, p.tp)
+            ok = r.accepted
+        except BrokerError:
+            ok = False
+        leg.stop_history.append(
+            {
+                "time": self.clock().isoformat(),
+                "sl": wanted,
+                "previous": p.sl,
+                "action": "restored" if ok else "restore_failed",
+            }
+        )
+        if ok:
+            self.store.event(
+                cycle,
+                "stop_restored",
+                f"{leg.side.value} stop was {'removed' if p.sl is None else f'loosened to {p.sl}'} outside the bot; restored to {wanted}",
+                "critical",
+            )
+            return
+        self.store.trip_breaker(
+            BreakerType.STOP_PLACEMENT_FAILURE,
+            BreakerScope.BOT,
+            cycle.bot_id,
+            f"{leg.side.value} {self.spec.symbol} stop was changed outside the bot and could not be restored (cycle {cycle.id})",
+        )
+        self.store.event(
+            cycle, "stop_restore_failed", f"could not restore {leg.side.value} stop to {wanted}", "critical"
+        )
 
     def sync_leg(
         self,
@@ -358,10 +408,16 @@ class BaseExecutor:
                     f"{leg.side.value} position volume reduced at broker: {leg.filled_volume} -> {p.volume}"
                 )
                 leg.filled_volume = p.volume
-            if p.sl is None or (
+            looser = leg.confirmed_sl is not None and (
+                p.sl is None or (p.sl < leg.confirmed_sl if leg.side is Side.BUY else p.sl > leg.confirmed_sl)
+            )
+            if looser and not self.spec.same_price(p.sl or 0.0, leg.confirmed_sl or 0.0):
+                # The stop was removed or loosened outside the bot (e.g. from a phone): put it back.
+                self._restore_stop(cycle, leg, p)
+            elif p.sl is None or (
                 leg.confirmed_sl is not None and not self.spec.same_price(p.sl, leg.confirmed_sl)
             ):
-                # The broker's stop is authoritative.
+                # Tightened at the broker (or no stop recorded yet): the broker's stop is authoritative.
                 leg.stop_history.append(
                     {
                         "time": self.clock().isoformat(),
@@ -422,4 +478,7 @@ class BaseExecutor:
 
     def finalize(self, cycle: CycleRecord) -> None:
         cycle.realized_pnl = round(sum(lg.net_pnl for lg in cycle.legs), 2)
-        cycle.closed_at = self.clock()
+        # When the loss/profit was realized at the broker, not when we noticed: a stop hit during a
+        # disconnection must count towards that day's loss limit, not the day we reconnect.
+        exits = [lg.exit_time for lg in cycle.legs if lg.exit_time is not None]
+        cycle.closed_at = max(exits) if exits else self.clock()

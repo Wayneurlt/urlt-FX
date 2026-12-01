@@ -187,6 +187,44 @@ def test_trading_allowed_reflects_algo_trading_button():
     assert not adapter(FakeMT5(algo_on=False)).trading_allowed()
 
 
+class DroppedSessionMT5(FakeMT5):
+    """A terminal whose server session was dropped: a bare attach fails with
+    (-6, "Terminal: Authorization failed"); attaching with the account details logs it back in."""
+
+    def __init__(self, password="pw", **kw):
+        super().__init__(logged_in_as=None, **kw)
+        self.password = password
+        self.err = (0, "ok")
+
+    def initialize(self, **kw):
+        self.init_calls.append(kw)
+        if "login" in kw and kw.get("password") == self.password:
+            self.logged_in_as, self.err = kw["login"], (0, "ok")
+            return True
+        if self.logged_in_as is None:
+            self.err = (-6, "Terminal: Authorization failed")
+            return False
+        return True
+
+    def last_error(self):
+        return self.err
+
+
+def test_reconnects_a_terminal_whose_session_was_dropped():
+    """The demo server logged the terminal out twice in 25 minutes and the bot never logged back in."""
+    f = DroppedSessionMT5()
+    a = adapter(f)
+    assert a.check_connection().connected and f.logged_in_as == 123
+    assert f.init_calls[0] == {"timeout": f.init_calls[0]["timeout"]}  # tried a plain attach first
+    assert f.init_calls[1]["login"] == 123 and f.init_calls[1]["server"] == "Demo"
+
+
+def test_dropped_session_with_a_wrong_password_still_fails():
+    f = DroppedSessionMT5(password="other")
+    st = MT5Adapter(MT5Settings(login=123, server="Demo", password_secret="pw"), mt5_module=f).connect()
+    assert not st.connected and "Authorization failed" in st.detail
+
+
 def test_wrong_password_fails_instead_of_pretending():
     f = FakeMT5(logged_in_as=999)
     a = MT5Adapter(MT5Settings(login=123, server="Demo", password_secret="wrong"), mt5_module=f)
@@ -215,3 +253,18 @@ def test_clock_skew_estimate_follows_a_later_clock_sync():
         a.get_quote("EURUSD")
     assert a.clock_skew < 1
     assert abs((datetime.now(UTC) - a.get_quote("EURUSD").time).total_seconds()) < 2
+
+
+def test_crossed_or_empty_tick_is_a_per_symbol_broker_error():
+    """A crossed tick (bid > ask) failed every trading tick for all instruments; it must be a BrokerError."""
+    from trading.adapters.base import BrokerError
+
+    fake = FakeMT5()
+    a = adapter(fake)
+    for bid, ask in ((1.11222, 1.11221), (0.0, 0.0)):
+        now = time.time()
+        fake.symbol_info_tick = lambda sym, b=bid, k=ask, n=now: NS(  # type: ignore[method-assign]
+            bid=b, ask=k, time=int(n), time_msc=int(n * 1000)
+        )
+        with pytest.raises(BrokerError, match="invalid tick"):
+            a.get_quote("EURUSD")

@@ -91,10 +91,50 @@ class SingleTradeExecutor(BaseExecutor):
             self.handle_unprotected(trade, leg)
             self._close_if_flat(trade, "stop_failure")
             return trade
+        tp = self._anchor_to_fill(trade, leg, plan, tp)
         self.to(
             trade, T.OPEN, f"{plan.side.value} open at {leg.fill_price}, stop {leg.confirmed_sl}, target {tp}"
         )
         return trade
+
+    def _anchor_to_fill(
+        self, trade: CycleRecord, leg: LegRecord, plan: LegPlan, tp: float | None
+    ) -> float | None:
+        """Re-measure the approved stop/target distances from the actual fill.
+
+        The order carries SL/TP computed from the pre-trade quote. A fill away from that price
+        shifts both: a better fill shrank a $1.50 Gold stop to $0.60. Keeping the distance from
+        the fill means a stop-out loses exactly the approved distance - never more than approved.
+        """
+        if leg.fill_price is None or self.spec.same_price(leg.fill_price, plan.entry):
+            return tp
+        sign = leg.side.sign
+        dist = abs(plan.entry - plan.stop)
+        raw = leg.fill_price - sign * dist
+        # Round towards the fill so rounding can never add risk.
+        stop = self.spec.round_price_up(raw) if leg.side is Side.BUY else self.spec.round_price_down(raw)
+        new_tp = (
+            self.spec.round_price(leg.fill_price + sign * abs(tp - plan.entry)) if tp is not None else None
+        )
+        if self.spec.same_price(stop, leg.confirmed_sl or 0.0):
+            return tp
+        if self.modify_stop(trade, leg, stop, "anchor_to_fill", tp=new_tp):
+            leg.intended_sl = stop
+            if new_tp is not None:
+                leg.intended_tp = new_tp
+            self.store.event(
+                trade,
+                "anchor_to_fill",
+                f"fill {leg.fill_price} vs expected {plan.entry}: stop {stop}, target {new_tp} keep the approved distances",
+            )
+            return new_tp
+        self.store.event(
+            trade,
+            "stop_modify_failed",
+            f"could not re-anchor stop to the fill; keeping {leg.confirmed_sl}",
+            "warning",
+        )
+        return tp
 
     def manage(self, trade: CycleRecord) -> CycleRecord:
         state = TradeState(trade.state)

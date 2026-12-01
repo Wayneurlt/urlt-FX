@@ -323,3 +323,25 @@ def test_max_duration_closes_survivor(broker, market, store, registry, clock, nv
     ex.manage(c)
     assert c.state == "completed" and c.outcome == "max_duration"
     assert broker.list_positions() == []
+
+
+def test_spike_between_legs_reprices_the_second_leg_and_keeps_stop_distances(
+    broker, market, store, registry, clock, nv_config
+):
+    """A Gold spike between legs: BUY's stop ended $2.98 away and the SELL was rejected ('Invalid stops')."""
+    ex = make(broker, store, registry, clock, nv_config)
+    real_submit = broker.submit_market_order
+
+    def submit_then_spike(req):
+        res = real_submit(req)
+        if req.side is Side.BUY:
+            market.set("EURUSD", 1.10100, 1.10110)  # +10 pips before the SELL is sent
+        return res
+
+    broker.submit_market_order = submit_then_spike  # type: ignore[method-assign]
+    c = ex.open(new_cycle(clock), plans(), 0.5)  # planned from 1.10000/1.10010, 15-pip stops
+    assert c.state == "both_legs_open"
+    buy, sell = c.leg(Side.BUY), c.leg(Side.SELL)
+    assert sell.fill_price == pytest.approx(1.10100)  # filled at the new price, not rejected
+    assert sell.confirmed_sl == pytest.approx(1.10250)  # 15 pips from its own fill
+    assert buy.confirmed_sl == pytest.approx(1.09860)  # 15 pips from the BUY fill

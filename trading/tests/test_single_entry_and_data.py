@@ -154,3 +154,111 @@ def test_sample_calendar_file_loads_and_is_labelled(tmp_path):
         and evs[0].fetched_at is not None
     )
     assert "not real" in prov.health(datetime.now(UTC)).detail
+
+
+@pytest.mark.parametrize(
+    ("expected", "stop", "target"),
+    [
+        (1.10060, 1.09860, 1.10460),  # filled 5 pips better than the quote the plan used
+        (1.09960, 1.09760, 1.10360),  # filled 5 pips worse
+    ],
+)
+def test_daily_stop_and_target_keep_their_distance_from_the_actual_fill(
+    broker, store, registry, clock, expected, stop, target
+):
+    """Fills away from the planned price must not shrink (or stretch) the approved stop distance."""
+    ex = SingleTradeExecutor(
+        broker, store, registry.get("EURUSD"), clock, GlobalRiskConfig(), DailyTradingConfig()
+    )
+    c = ex.open(
+        new_cycle(clock, kind="single", state="validating", bot_id="daily", magic=2001),
+        LegPlan(Side.BUY, expected, stop),
+        0.1,
+        target,
+    )
+    leg = c.legs[0]
+    assert c.state == "open" and leg.fill_price == pytest.approx(1.10010)
+    assert leg.confirmed_sl == pytest.approx(1.09810)  # fill - 20 pips, as approved
+    assert leg.intended_tp == pytest.approx(1.10410)  # fill + 40 pips
+    pos = next(iter(broker.positions.values()))
+    assert pos.sl == pytest.approx(1.09810) and pos.tp == pytest.approx(1.10410)
+
+
+def test_close_while_market_closed_waits_quietly_then_closes(broker, market, store, registry, clock):
+    """A weekend close attempt logged ~2,300 critical errors; it should warn once and close on reopen."""
+    from trading.adapters.base import MarketClosed
+
+    cfg = DailyTradingConfig(max_holding_minutes=30)
+    ex = SingleTradeExecutor(broker, store, registry.get("EURUSD"), clock, GlobalRiskConfig(), cfg)
+    c = ex.open(
+        new_cycle(clock, kind="single", bot_id="daily", magic=2001),
+        LegPlan(Side.SELL, 1.10000, 1.10200),
+        0.1,
+        None,
+    )
+    real_close = broker.close_position
+    closed = {"market": True}
+
+    def close_position(*a, **kw):
+        if closed["market"]:
+            raise MarketClosed("retcode 10018: Market closed")
+        return real_close(*a, **kw)
+
+    broker.close_position = close_position  # type: ignore[method-assign]
+    clock.advance(31 * 60)
+    for _ in range(5):
+        ex.manage(c)
+        clock.advance(20)
+    assert c.legs[0].status is LegStatus.OPEN
+    kinds = [(k, sev) for cid, k, sev, _ in store.events if cid == c.id]
+    assert kinds.count(("close_deferred", "warning")) == 1
+    assert not any(sev == "critical" for k, sev in kinds if k.startswith("close"))
+    closed["market"] = False
+    ex.manage(c)
+    assert c.state == "closed" and c.legs[0].status is LegStatus.CLOSED
+
+
+def test_closed_at_is_the_broker_exit_time_not_when_we_noticed(broker, market, store, registry, clock):
+    """A stop hit during a disconnection must count towards that day's loss, not the reconnect day."""
+    ex = SingleTradeExecutor(
+        broker, store, registry.get("EURUSD"), clock, GlobalRiskConfig(), DailyTradingConfig()
+    )
+    c = ex.open(
+        new_cycle(clock, kind="single", bot_id="daily", magic=2001),
+        LegPlan(Side.BUY, 1.10010, 1.09810),
+        0.1,
+        None,
+    )
+    clock.advance(60)
+    market.set("EURUSD", 1.09800, 1.09810)  # through the stop
+    broker.process_market()
+    stopped_at = clock()
+    clock.advance(15 * 3600)  # we only find out the next morning
+    ex.manage(c)
+    assert c.state == "closed" and c.legs[0].exit_reason == "stop_loss"
+    assert c.closed_at == c.legs[0].exit_time and abs((c.closed_at - stopped_at).total_seconds()) < 5
+
+
+def test_stop_removed_outside_the_bot_is_restored_but_a_tighter_one_is_kept(
+    broker, market, store, registry, clock
+):
+    """A Gold stop was cleared from the phone app and the bot silently accepted 'no stop'."""
+    ex = SingleTradeExecutor(
+        broker, store, registry.get("EURUSD"), clock, GlobalRiskConfig(), DailyTradingConfig()
+    )
+    c = ex.open(
+        new_cycle(clock, kind="single", bot_id="daily", magic=2001),
+        LegPlan(Side.BUY, 1.10010, 1.09810),
+        0.1,
+        None,
+    )
+    pos = next(iter(broker.positions.values()))
+    pos.sl = None  # removed elsewhere
+    clock.advance(10)
+    ex.manage(c)
+    assert pos.sl == pytest.approx(1.09810) and c.legs[0].confirmed_sl == pytest.approx(1.09810)
+    assert any(k == "stop_restored" and sev == "critical" for _, k, sev, _ in store.events)
+    pos.sl = 1.09900  # tightened elsewhere: more protection, so keep it
+    clock.advance(10)
+    ex.manage(c)
+    assert pos.sl == pytest.approx(1.09900) and c.legs[0].confirmed_sl == pytest.approx(1.09900)

@@ -40,6 +40,7 @@ from trading.adapters.base import (
     InsufficientMargin,
     InvalidStop,
     InvalidVolume,
+    MarketClosed,
     OrderLookup,
     OrderRejected,
     OrderRequest,
@@ -67,6 +68,7 @@ RETCODE_NO_MONEY = 10019
 RETCODE_TOO_MANY_REQUESTS = 10024
 RETCODE_CONNECTION = 10031
 RETCODE_MARKET_CLOSED = 10018
+INIT_AUTH_FAILED = -6  # initialize(): "Terminal: Authorization failed"
 
 MAX_CLOCK_SKEW = 30.0  # seconds of broker-vs-local clock drift we correct for
 
@@ -127,7 +129,17 @@ class MT5Adapter(BrokerAdapter):
         base: dict[str, Any] = {"timeout": self.settings.timeout_ms}
         if self.settings.terminal_path:
             base["path"] = self.settings.terminal_path
-        if not self.mt5.initialize(**base):
+        ok = self.mt5.initialize(**base)
+        if not ok and self.mt5.last_error()[0] == INIT_AUTH_FAILED:
+            # The terminal lost its session (the server dropped it): a bare attach is refused,
+            # but attaching with the account details logs it back in.
+            ok = self.mt5.initialize(
+                **base,
+                login=self.settings.login,
+                password=self.settings.password_secret,
+                server=self.settings.server,
+            )
+        if not ok:
             code, msg = self.mt5.last_error()
             self._connected = False
             return ConnectionStatus(False, f"initialize failed ({code}): {msg}", datetime.now(UTC))
@@ -273,7 +285,9 @@ class MT5Adapter(BrokerAdapter):
         if not info.visible:
             mt5.symbol_select(info.name, True)
         point = info.point
-        pip = point * 10 if info.digits in (3, 5) else point
+        fx_pip = point * 10 if info.digits in (3, 5) else point
+        # Gold: $0.10 regardless of quoted digits, matching the default spec.
+        pip = 0.1 if info.currency_base == "XAU" else fx_pip
         return InstrumentSpec(
             symbol=symbol.removesuffix(self.settings.symbol_suffix)
             if self.settings.symbol_suffix
@@ -298,6 +312,10 @@ class MT5Adapter(BrokerAdapter):
         t = self._req().symbol_info_tick(self._sym(symbol))
         if t is None:
             raise InstrumentUnavailable(f"no tick for {symbol}")
+        if not (0 < t.bid <= t.ask):
+            # Brokers occasionally publish a crossed or empty tick. Treat it as "no usable quote" for
+            # this symbol only, rather than failing the whole tick for every instrument.
+            raise InstrumentUnavailable(f"invalid tick for {symbol}: bid={t.bid} ask={t.ask}")
         ts = self._utc(t.time_msc / 1000)
         ahead = (ts - datetime.now(UTC)).total_seconds()
         # Track the drift: jump up to any fresh tick that looks ahead, otherwise decay slowly so a
@@ -415,6 +433,8 @@ class MT5Adapter(BrokerAdapter):
             raise InsufficientMargin(res.comment)
         if rc == RETCODE_TOO_MANY_REQUESTS:
             raise BrokerRateLimited(res.comment)
+        if rc == RETCODE_MARKET_CLOSED:
+            raise MarketClosed(f"retcode {rc}: {res.comment}")
         raise OrderRejected(f"retcode {rc}: {res.comment}")
 
     def modify_stop(self, position_id: str, sl: float, tp: float | None = None) -> StopModifyResult:
