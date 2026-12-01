@@ -111,13 +111,13 @@ def executor_for(ctx: Ctx, rec: CycleRecord) -> DualEntryExecutor | SingleTradeE
             if rec.config_snapshot
             else NewsVolatilityConfig()
         )
-        return DualEntryExecutor(ctx.broker, ctx.store, spec, ctx.now, ctx.risk.global_, cfg)
+        return DualEntryExecutor(ctx.broker, ctx.store, spec, ctx.now, ctx.risk.global_for(rec.symbol), cfg)
     dcfg = (
         DailyTradingConfig.model_validate(rec.config_snapshot)
         if rec.config_snapshot
         else DailyTradingConfig()
     )
-    return SingleTradeExecutor(ctx.broker, ctx.store, spec, ctx.now, ctx.risk.global_, dcfg)
+    return SingleTradeExecutor(ctx.broker, ctx.store, spec, ctx.now, ctx.risk.global_for(rec.symbol), dcfg)
 
 
 def manage_active_cycles(ctx: Ctx) -> int:
@@ -627,7 +627,8 @@ def attempt_entry(
         plans = dual_leg_plans(quote, spec, float(sig.details.get("stop_pips") or cfg.stop_pips(sig.symbol)))
     else:
         assert isinstance(cfg, DailyTradingConfig)
-        strat = build_daily_strategy(cfg.strategy_name, cfg.params, cfg.timeframe, bot.id)
+        timeframe, params = cfg.settings_for(sig.symbol)
+        strat = build_daily_strategy(cfg.strategy_name, params, timeframe, bot.id, cfg.breakout)
         plan, tp = strat.leg_plan(sig, quote, spec)
         plans = [plan]
     proposal = TradeProposal(

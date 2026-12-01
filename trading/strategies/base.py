@@ -52,9 +52,15 @@ class DailyStrategy(ABC):
 
     @abstractmethod
     def evaluate(
-        self, symbol: str, spec: InstrumentSpec, candles: list[Candle], now: datetime
+        self,
+        symbol: str,
+        spec: InstrumentSpec,
+        candles: list[Candle],
+        now: datetime,
+        htf_candles: list[Candle] | None = None,
     ) -> SignalEvaluation:
-        """``candles`` must be CLOSED candles only, oldest first."""
+        """``candles`` must be CLOSED candles only, oldest first. ``htf_candles`` feed an optional
+        higher-timeframe filter."""
 
     def leg_plan(
         self, signal: StrategySignal, quote: Quote, spec: InstrumentSpec

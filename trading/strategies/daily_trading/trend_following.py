@@ -10,6 +10,11 @@ SHORT when close[i] < EMA_fast[i] < EMA_slow[i]
 stop   = clamp(ATR[i] * stop_atr_mult, min_stop_pips, max_stop_pips)
 target = ATR[i] * target_atr_mult
 
+Optional volatility cap (``max_atr_pips``): setups are skipped while ATR is above it.
+
+Optional higher-timeframe filter (``htf_timeframe``): a setup is only taken when the
+last CLOSED higher-timeframe bar agrees - EMA_fast above EMA_slow for longs, below for shorts.
+
 If no rule matches, no signal is produced and the bot does nothing.
 """
 
@@ -23,10 +28,23 @@ from trading.instruments.spec import InstrumentSpec
 from trading.interfaces.types import Side, TriggerType
 from trading.market_data.models import Candle, timeframe_delta
 from trading.strategies.base import DailyStrategy, SignalEvaluation, StrategySignal
-from trading.strategies.daily_trading.config import TrendFollowingParams
+from trading.strategies.daily_trading.config import SessionBreakoutParams, TrendFollowingParams
+from trading.strategies.daily_trading.session_breakout import SessionBreakout
 from trading.strategies.indicators import atr, ema, rsi
 
 VERSION = "1.0.0"
+
+
+def htf_trend(candles: list[Candle], timeframe: str, fast: int, slow: int, now: datetime) -> Side | None:
+    """Direction of the higher-timeframe trend from closed bars, or None if not enough history."""
+    tf = timeframe_delta(timeframe)
+    cl = np.array([c.close for c in candles if c.time + tf <= now])
+    if len(cl) < slow:
+        return None
+    f, s = ema(cl, fast)[-1], ema(cl, slow)[-1]
+    if np.isnan([f, s]).any() or f == s:
+        return None
+    return Side.BUY if f > s else Side.SELL
 
 
 class TrendFollowingBaseline(DailyStrategy):
@@ -42,7 +60,12 @@ class TrendFollowingBaseline(DailyStrategy):
         return max(self.p.ema_slow, self.p.rsi_period + 2, self.p.atr_period + 1) + 1
 
     def evaluate(
-        self, symbol: str, spec: InstrumentSpec, candles: list[Candle], now: datetime
+        self,
+        symbol: str,
+        spec: InstrumentSpec,
+        candles: list[Candle],
+        now: datetime,
+        htf_candles: list[Candle] | None = None,
     ) -> SignalEvaluation:
         tf = timeframe_delta(self.timeframe)
         closed = [c for c in candles if c.time + tf <= now]  # never use an unfinished candle
@@ -75,6 +98,26 @@ class TrendFollowingBaseline(DailyStrategy):
         if side is None:
             trend = "up" if ef[i] > es[i] else "down"
             return SignalEvaluation(None, f"no setup (trend {trend}, RSI {r[i]:.1f})", ind)
+        atr_pips = spec.price_to_pips(float(a[i]))
+        if self.p.max_atr_pips and atr_pips > self.p.max_atr_pips:
+            return SignalEvaluation(
+                None,
+                f"{side.value} setup skipped: too volatile (typical move {atr_pips:.0f} pips > {self.p.max_atr_pips:.0f})",
+                ind,
+            )
+        if self.p.htf_timeframe:
+            htf = htf_trend(
+                htf_candles or [], self.p.htf_timeframe, self.p.htf_ema_fast, self.p.htf_ema_slow, now
+            )
+            ind["htf_trend"] = htf.value if htf else None
+            if htf is None:
+                return SignalEvaluation(
+                    None, f"{side.value} setup skipped: {self.p.htf_timeframe} trend unknown", ind
+                )
+            if htf is not side:
+                return SignalEvaluation(
+                    None, f"{side.value} setup skipped: against the {self.p.htf_timeframe} trend", ind
+                )
         stop = float(a[i]) * self.p.stop_atr_mult
         stop = min(
             max(stop, spec.pips_to_price(self.p.min_stop_pips)), spec.pips_to_price(self.p.max_stop_pips)
@@ -93,14 +136,21 @@ class TrendFollowingBaseline(DailyStrategy):
         return SignalEvaluation(sig, f"{side.value} setup", ind)
 
 
-STRATEGIES: dict[str, type[DailyStrategy]] = {TrendFollowingBaseline.name: TrendFollowingBaseline}
+STRATEGIES: dict[str, type[DailyStrategy]] = {
+    TrendFollowingBaseline.name: TrendFollowingBaseline,
+    SessionBreakout.name: SessionBreakout,
+}
 
 
 def build_daily_strategy(
-    name: str, params: TrendFollowingParams, timeframe: str, bot_id: str = ""
+    name: str,
+    params: TrendFollowingParams,
+    timeframe: str,
+    bot_id: str = "",
+    breakout: SessionBreakoutParams | None = None,
 ) -> DailyStrategy:
-    try:
-        cls = STRATEGIES[name]
-    except KeyError as exc:
-        raise ValueError(f"unknown daily strategy {name!r}; available: {sorted(STRATEGIES)}") from exc
-    return cls(params, timeframe, bot_id)  # type: ignore[call-arg]
+    if name not in STRATEGIES:
+        raise ValueError(f"unknown daily strategy {name!r}; available: {sorted(STRATEGIES)}")
+    if name == SessionBreakout.name:
+        return SessionBreakout(params, breakout or SessionBreakoutParams(), timeframe, bot_id)
+    return TrendFollowingBaseline(params, timeframe, bot_id)

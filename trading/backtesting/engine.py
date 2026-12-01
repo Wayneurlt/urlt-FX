@@ -38,11 +38,12 @@ from trading.backtesting.models import BacktestConfig
 from trading.instruments.conversion import ConversionUnavailable, RateBook
 from trading.instruments.spec import InstrumentSpec
 from trading.interfaces.types import BotKind, Side, TriggerType
-from trading.market_data.models import TIMEFRAME_MINUTES
+from trading.market_data.models import TIMEFRAME_MINUTES, Candle
 from trading.news.eligibility import window_for
 from trading.news.models import EconomicEvent, EventStatus
 from trading.risk.sizing import LegPlan, size_position
-from trading.strategies.daily_trading.config import DailyTradingConfig
+from trading.strategies.daily_trading.config import DailyTradingConfig, TrendFollowingParams
+from trading.strategies.daily_trading.session_breakout import SessionBreakout
 from trading.strategies.daily_trading.trend_following import TrendFollowingBaseline
 from trading.strategies.indicators import atr, ema, rsi
 from trading.strategies.news_volatility.config import NewsVolatilityConfig
@@ -171,6 +172,8 @@ class Backtester:
                 "skipped_max_trades",
                 "skipped_session",
                 "skipped_spread",
+                "skipped_htf_trend",
+                "skipped_volatility",
                 "gap_stop_fills",
                 "ambiguous_bars",
                 "both_legs_same_bar",
@@ -409,7 +412,8 @@ class Backtester:
 
     def _daily_entries(self, dc: DailyTradingConfig) -> dict[int, dict]:
         """Signals on the strategy timeframe, mapped to base-bar fill indices."""
-        tf_min = TIMEFRAME_MINUTES[dc.timeframe]
+        timeframe, p = dc.settings_for(self.spec.symbol)
+        tf_min = TIMEFRAME_MINUTES[timeframe]
         base_min = TIMEFRAME_MINUTES[self.cfg.base_timeframe]
         if tf_min < base_min:
             raise BacktestError("strategy timeframe must be >= base timeframe")
@@ -429,8 +433,9 @@ class Backtester:
             )
             if self.df["time"].iloc[-1] < last_needed:
                 bars = bars.iloc[:-1]
-        strat = TrendFollowingBaseline(dc.params, dc.timeframe)
-        p = dc.params
+        if dc.strategy_name == SessionBreakout.name:
+            return self._breakout_entries(dc, p, timeframe, bars)
+        strat = TrendFollowingBaseline(p, timeframe)
         cl, hi, lo = bars["close"].to_numpy(float), bars["high"].to_numpy(float), bars["low"].to_numpy(float)
         ef, es, r, a = (
             ema(cl, p.ema_fast),
@@ -440,6 +445,9 @@ class Backtester:
         )
         t = p.rsi_threshold
         base_times = self.df["time"]
+        htf_side = (
+            self._htf_sides(p, bars["time"] + pd.Timedelta(minutes=tf_min)) if p.htf_timeframe else None
+        )
         out: dict[int, dict] = {}
         for i in range(strat.required_bars() - 1, len(cl)):
             if np.isnan([ef[i], es[i], r[i], r[i - 1], a[i]]).any():
@@ -450,6 +458,12 @@ class Backtester:
             elif cl[i] < ef[i] < es[i] and r[i - 1] >= 100 - t > r[i]:
                 side = Side.SELL
             if side is None:
+                continue
+            if p.max_atr_pips and self.spec.price_to_pips(float(a[i])) > p.max_atr_pips:
+                self.counters["skipped_volatility"] += 1
+                continue
+            if htf_side is not None and htf_side[i] != side.sign:
+                self.counters["skipped_htf_trend"] += 1
                 continue
             close_time = bars["time"].iloc[i] + pd.Timedelta(minutes=tf_min)
             j = int(base_times.searchsorted(close_time, side="left")) + self.cfg.execution.latency_bars
@@ -468,6 +482,68 @@ class Backtester:
             }
         self.counters["signals"] = len(out)
         return out
+
+    def _breakout_entries(
+        self, dc: DailyTradingConfig, p: TrendFollowingParams, timeframe: str, bars: pd.DataFrame
+    ) -> dict[int, dict]:
+        """Session-breakout signals, using the same strategy object as live trading.
+
+        The strategy is only stepped on candles inside a breakout window; it sees the
+        candles of the current day plus enough history for its ATR.
+        """
+        strat = SessionBreakout(p, dc.breakout, timeframe)
+        tf = pd.Timedelta(minutes=TIMEFRAME_MINUTES[timeframe])
+        candles = [
+            Candle(r.time.to_pydatetime(), float(r.open), float(r.high), float(r.low), float(r.close))
+            for r in bars.itertuples()
+        ]
+        history = p.atr_period + 2
+        base_times = self.df["time"]
+        out: dict[int, dict] = {}
+        day_start = 0
+        for i, cdl in enumerate(candles):
+            if i and cdl.time.date() != candles[i - 1].time.date():
+                day_start = i
+            if strat.session_at(cdl.time) is None:
+                continue
+            window = candles[min(day_start, max(0, i + 1 - history)) : i + 1]
+            ev = strat.evaluate(self.spec.symbol, self.spec, window, cdl.time + tf)
+            if ev.signal is None:
+                if "too volatile" in ev.reason:
+                    self.counters["skipped_volatility"] += 1
+                continue
+            j = int(base_times.searchsorted(cdl.time + tf, side="left")) + self.cfg.execution.latency_bars
+            if j >= len(self.t):
+                continue
+            assert ev.signal.side is not None and ev.signal.stop_distance is not None
+            out[j] = {
+                "side": ev.signal.side,
+                "stop": float(ev.signal.stop_distance),
+                "target": float(ev.signal.target_distance or 0.0),
+                "atr": float(ev.details["atr"]),
+                "signal_time": cdl.time,
+            }
+        self.counters["signals"] = len(out)
+        return out
+
+    def _htf_sides(self, p: TrendFollowingParams, at: pd.Series) -> np.ndarray:
+        """Higher-timeframe trend (+1 up, -1 down, 0 unknown) as of each time in ``at``.
+
+        Uses only higher-timeframe bars that had CLOSED by then - the same rule as live trading.
+        """
+        assert p.htf_timeframe is not None
+        htf_min = TIMEFRAME_MINUTES[p.htf_timeframe]
+        htf = (
+            self.df.set_index("time")["close"]
+            .resample(f"{htf_min}min", label="left", closed="left", origin="epoch")
+            .last()
+            .dropna()
+        )
+        f, s = ema(htf.to_numpy(float), p.htf_ema_fast), ema(htf.to_numpy(float), p.htf_ema_slow)
+        trend = np.where(np.isnan(f) | np.isnan(s) | (f == s), 0, np.where(f > s, 1, -1))
+        closes = (htf.index + pd.Timedelta(minutes=htf_min)).to_numpy()
+        idx = np.searchsorted(closes, at.to_numpy(), side="right") - 1  # last HTF bar closed by then
+        return np.where(idx >= 0, trend[np.clip(idx, 0, None)], 0)
 
     # --- main loop -------------------------------------------------------------
     def run(self) -> BacktestResult:

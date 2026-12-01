@@ -24,6 +24,10 @@ from trading.strategies.daily_trading.trend_following import build_daily_strateg
 from trading.strategies.news_volatility.config import NewsVolatilityConfig
 from trading.strategies.news_volatility.volatility import evaluate_volatility, required_bars
 
+# Markets close for ~2 days at weekends; a lookback measured in bars must reach past that gap,
+# or Monday mornings return too little history (the Gold bot sat out every Monday until ~16:00 UTC).
+WEEKEND_GAP = timedelta(days=3)
+
 
 @dataclass
 class EvaluationResult:
@@ -87,7 +91,8 @@ def evaluate_news_volatility(
     if cfg.entry_mode.volatility:
         vc = cfg.volatility
         tf = timeframe_delta(vc.timeframe)
-        lookback = tf * (required_bars(vc) * 3)  # extra history so Wilder ATR converges
+        # extra history so Wilder ATR converges, plus room for the weekend gap
+        lookback = tf * (required_bars(vc) * 3) + WEEKEND_GAP
         for spec in specs:
             if any(sg.symbol == spec.symbol for sg in res.signals):
                 continue
@@ -155,10 +160,10 @@ def evaluate_daily(
     if not ok:
         res.blocked.append(f"outside entry session: {why}")
         return res
-    strat = build_daily_strategy(cfg.strategy_name, cfg.params, cfg.timeframe, bot_id)
-    tf = timeframe_delta(cfg.timeframe)
-    lookback = tf * (strat.required_bars() * 3)
     for sym in cfg.instruments:
+        timeframe, params = cfg.settings_for(sym)
+        strat = build_daily_strategy(cfg.strategy_name, params, timeframe, bot_id, cfg.breakout)
+        lookback = timeframe_delta(timeframe) * (strat.required_bars() * 3) + WEEKEND_GAP
         if not registry.has(sym):
             res.diagnostics.append(
                 {"symbol": sym, "result": "skipped", "reason": "instrument not in registry"}
@@ -166,13 +171,23 @@ def evaluate_daily(
             continue
         spec = registry.get(sym)
         try:
-            candles = market.get_candles(sym, cfg.timeframe, now - lookback, now)
+            candles = market.get_candles(sym, timeframe, now - lookback, now)
         except Exception as exc:  # noqa: BLE001
             res.diagnostics.append(
                 {"symbol": sym, "result": "error", "reason": f"market data unavailable: {exc}"}
             )
             continue
-        ev = strat.evaluate(sym, spec, candles, now)
+        htf_candles = None
+        if params.htf_timeframe:
+            htf_lookback = timeframe_delta(params.htf_timeframe) * (params.htf_ema_slow * 3) + WEEKEND_GAP
+            try:
+                htf_candles = market.get_candles(sym, params.htf_timeframe, now - htf_lookback, now)
+            except Exception as exc:  # noqa: BLE001
+                res.diagnostics.append(
+                    {"symbol": sym, "result": "error", "reason": f"higher-timeframe data unavailable: {exc}"}
+                )
+                continue
+        ev = strat.evaluate(sym, spec, candles, now, htf_candles)
         if ev.signal is None:
             res.diagnostics.append(
                 {"symbol": sym, "result": "no_signal", "reason": ev.reason, "indicators": ev.details}
