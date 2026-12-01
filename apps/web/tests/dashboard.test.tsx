@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { screen, within } from "@testing-library/react";
 import { Overview } from "@/features/dashboard/overview";
-import { emptyCharts, makeSummary } from "./fixtures";
+import { emptyCharts, makeBot, makeSummary } from "./fixtures";
 import { mockFetch, renderWithProviders } from "./utils";
 
 describe("Overview dashboard", () => {
@@ -29,6 +29,29 @@ describe("Overview dashboard", () => {
     expect(screen.getByText("No upcoming events")).toBeInTheDocument();
     expect(await screen.findByText("No equity history in this range")).toBeInTheDocument();
     expect(screen.getByText("No completed cycles in this range")).toBeInTheDocument();
+  });
+
+  it("puts bot controls and quick actions with live counts on the dashboard", async () => {
+    mockFetch({
+      "GET /dashboard/summary": makeSummary({
+        open_positions: 3,
+        bots: [{ id: "bot-1", name: "News Breakout", kind: "news_volatility", status: "running", daily_pnl: 4.2 }],
+      }),
+      "GET /dashboard/charts": emptyCharts,
+      "GET /bots": [makeBot({ allowed_actions: ["pause", "stop"] })],
+      "GET /settings": { timezone: "UTC", display_name: null },
+    });
+    renderWithProviders(<Overview />);
+
+    const quick = await screen.findByRole("navigation", { name: "Quick actions" });
+    expect(within(within(quick).getByRole("link", { name: /Open positions/ })).getByText("3")).toBeInTheDocument();
+    expect(within(quick).getByRole("link", { name: /Run backtest/ })).toHaveAttribute("href", "/backtests");
+
+    const card = screen.getByTestId("dashboard-bot-bot-1");
+    const controls = await within(card).findByRole("group", { name: "Controls for News Breakout" });
+    expect(within(controls).getByRole("button", { name: "Pause" })).toBeInTheDocument();
+    expect(within(controls).getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Shutdown" })).toBeInTheDocument();
   });
 
   it("shows the API error message when the summary fails", async () => {
