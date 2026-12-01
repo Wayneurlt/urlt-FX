@@ -6,6 +6,16 @@ import type { NextConfig } from "next";
  */
 const API_ORIGIN = (process.env.API_ORIGIN ?? "http://localhost:8000").replace(/\/+$/, "");
 
+// On Vercel the backend runs elsewhere; fail the build rather than ship a proxy pointing at localhost.
+if (process.env.VERCEL) {
+  if (!process.env.API_ORIGIN || /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(API_ORIGIN)) {
+    throw new Error("API_ORIGIN must be set to the public HTTPS URL of the FastAPI backend in the Vercel project settings.");
+  }
+  if (!API_ORIGIN.startsWith("https://")) {
+    throw new Error(`API_ORIGIN must use https:// on Vercel (got ${API_ORIGIN}).`);
+  }
+}
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,

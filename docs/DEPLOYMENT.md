@@ -24,6 +24,29 @@ Services: `db` (PostgreSQL 16), `migrate` (alembic upgrade, runs once), `api`, `
 127.0.0.1 only. The compose file has not been run in the development environment used to build this repository
 (no Docker available there) – treat it as untested until you have run it.
 
+## Web dashboard on Vercel
+Only the Next.js dashboard (`apps/web`) runs on Vercel. The API, the worker (a long-running loop) and the
+database must run on a server or PC you control, which also has to be Windows for live MT5. The browser only
+talks to Vercel. Vercel proxies `/api/v1/*` to the backend, so session cookies stay first-party and the backend
+needs no CORS setup for the dashboard.
+
+1. Expose the backend over HTTPS, for example with a Cloudflare tunnel or a reverse proxy with TLS on the API host.
+2. Backend `.env`:
+   ```
+   FX_APP_ENV=production
+   FX_COOKIE_SECURE=true
+   FX_TRUSTED_PROXY_HOPS=2     # Vercel + Cloudflare tunnel; 1 if Vercel connects to the API directly
+   ```
+3. Vercel: **New Project → import the repo → Root Directory `apps/web`**. Vercel detects Next.js, so the build
+   settings can stay at their defaults. Set the Node.js version to 22.x.
+4. Environment variable (Production and Preview): `API_ORIGIN=https://<your-api-host>` with no trailing path.
+   Rewrites are fixed at build time, so **redeploy after you change it**. The build fails on Vercel if
+   `API_ORIGIN` is missing, points at localhost, or is not `https://`.
+5. Create an operator with `scripts/create_admin.py` on the backend host, then sign in at the Vercel URL.
+
+If the backend is down or unreachable, the dashboard shows "The API server is unavailable (HTTP 502/504)" and
+keeps any data it has already loaded on screen.
+
 ## Environments
 | | Broker | Prices | Notes |
 |---|---|---|---|
