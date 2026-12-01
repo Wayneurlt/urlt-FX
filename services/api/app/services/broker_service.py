@@ -21,7 +21,12 @@ from trading.instruments.spec import InstrumentRegistry
 from trading.interfaces.types import DataSource, Environment
 from trading.market_data.models import Candle, Quote
 from trading.market_data.provider import MarketDataProvider, MarketStatus
-from trading.news.provider import CalendarProvider, SampleCalendarProvider, UnconfiguredCalendarProvider
+from trading.news.provider import (
+    CalendarProvider,
+    ForexFactoryCalendarProvider,
+    SampleCalendarProvider,
+    UnconfiguredCalendarProvider,
+)
 from trading.paper_trading.factory import build_market
 
 
@@ -187,4 +192,12 @@ def calendar_provider(s: Session) -> CalendarProvider | None:
         from pathlib import Path
 
         return SampleCalendarProvider(Path(path))
+    if provider == "forexfactory":
+        global _ff_provider
+        if _ff_provider is None:  # one per process, so the hourly fetch cache is shared
+            _ff_provider = ForexFactoryCalendarProvider()
+        return _ff_provider
     return UnconfiguredCalendarProvider()
+
+
+_ff_provider: ForexFactoryCalendarProvider | None = None

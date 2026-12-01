@@ -48,10 +48,10 @@ DEFINITIONS: dict[str, dict[str, Any]] = {
         "category": "calendar",
         "supports_test": True,
         "fields": [
-            ("provider", "Provider (none | sample)", False, True),
+            ("provider", "Provider (none | sample | forexfactory)", False, True),
             ("path", "Sample events file", False, False),
         ],
-        "docs": "No real calendar vendor is bundled. 'sample' loads a local JSON file whose events are labelled SAMPLE and are never real upcoming news. While no fresh calendar is available, news-triggered entries are blocked.",
+        "docs": "'forexfactory' reads this week's real events from Forex Factory's free public feed (refreshed hourly). 'sample' loads a local JSON file whose events are labelled SAMPLE and are never real upcoming news. While no fresh calendar is available, news-triggered entries are blocked.",
     },
     "email": {
         "name": "Email notifications (SMTP)",
@@ -198,8 +198,12 @@ def update_integration(
             raise bad_request(f"unknown secret field: {k}")
     if key == "market_data" and settings.get("provider", "synthetic") != "synthetic":
         raise bad_request("only the built-in synthetic provider is available")
-    if key == "economic_calendar" and settings.get("provider", "none") not in ("none", "sample"):
-        raise bad_request("calendar provider must be 'none' or 'sample'")
+    if key == "economic_calendar" and settings.get("provider", "none") not in (
+        "none",
+        "sample",
+        "forexfactory",
+    ):
+        raise bad_request("calendar provider must be 'none', 'sample' or 'forexfactory'")
     row.settings = {**(row.settings or {}), **{k: v for k, v in settings.items() if v not in (None, "")}}
     existing = _secrets(s, key)
     for name, value in secrets.items():
