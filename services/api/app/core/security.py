@@ -13,11 +13,14 @@ from app.core.config import get_settings
 _ph = PasswordHasher()  # Argon2id with library defaults
 
 MIN_PASSWORD_LENGTH = 12
+# The owner-chosen bootstrap admin password (FX_BOOTSTRAP_ADMIN_PASSWORD) is exempt from the
+# normal minimum; this floor only guards against an obviously broken value.
+BOOTSTRAP_MIN_PASSWORD_LENGTH = 8
 
 
-def hash_password(password: str) -> str:
-    if len(password) < MIN_PASSWORD_LENGTH:
-        raise ValueError(f"password must be at least {MIN_PASSWORD_LENGTH} characters")
+def hash_password(password: str, min_length: int = MIN_PASSWORD_LENGTH) -> str:
+    if len(password) < min_length:
+        raise ValueError(f"password must be at least {min_length} characters")
     return _ph.hash(password)
 
 

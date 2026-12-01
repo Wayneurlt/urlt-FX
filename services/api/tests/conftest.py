@@ -9,6 +9,9 @@ os.environ["FX_DATABASE_URL"] = f"sqlite:///{(_TMP / 'test.db').as_posix()}"
 os.environ["FX_DATA_DIR"] = str(_TMP)
 os.environ["FX_APP_ENV"] = "test"
 os.environ["FX_SAMPLE_CALENDAR_PATH"] = str(_TMP / "no_events.json")
+# Never seed the real bootstrap admin from the developer's .env into test databases.
+os.environ["FX_BOOTSTRAP_ADMIN_USERNAME"] = ""
+os.environ["FX_BOOTSTRAP_ADMIN_PASSWORD"] = ""
 from cryptography.fernet import Fernet  # noqa: E402
 
 os.environ["FX_SECRET_ENCRYPTION_KEY"] = Fernet.generate_key().decode()

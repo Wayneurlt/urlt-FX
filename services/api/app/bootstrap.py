@@ -7,7 +7,7 @@ import logging
 from sqlalchemy import select
 
 from app.core.config import get_settings
-from app.core.security import hash_password
+from app.core.security import BOOTSTRAP_MIN_PASSWORD_LENGTH, hash_password
 from app.db.base import Base, get_engine, session_scope
 from app.models import Role, User
 from app.services.bots_service import seed_bots
@@ -39,16 +39,21 @@ def bootstrap(create_tables: bool = False) -> None:
         seed_risk_config(s)
         seed_integrations(s)
         st = get_settings()
+        username = (st.bootstrap_admin_username or "").strip()
+        # Created once if that username does not exist yet; an existing account (and any password
+        # changed since) is never modified from the environment.
         if (
-            st.bootstrap_admin_username
+            username
             and st.bootstrap_admin_password
-            and s.scalars(select(User).limit(1)).first() is None
+            and s.scalars(select(User).where(User.username == username).limit(1)).first() is None
         ):
-            s.add(
-                User(
-                    username=st.bootstrap_admin_username,
-                    password_hash=hash_password(st.bootstrap_admin_password.get_secret_value()),
-                    role="admin",
+            try:
+                password_hash = hash_password(
+                    st.bootstrap_admin_password.get_secret_value(), min_length=BOOTSTRAP_MIN_PASSWORD_LENGTH
                 )
-            )
-            log.info("bootstrap admin user %s created from environment", st.bootstrap_admin_username)
+            except ValueError as exc:
+                # A bad bootstrap password must not stop the API from starting.
+                log.error("bootstrap admin %s NOT created: %s (FX_BOOTSTRAP_ADMIN_PASSWORD)", username, exc)
+            else:
+                s.add(User(username=username, password_hash=password_hash, role="admin"))
+                log.info("bootstrap admin user %s created from environment", username)
