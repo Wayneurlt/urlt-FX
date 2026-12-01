@@ -785,6 +785,48 @@ export interface AiAnalyzeResponse {
   generated_at: ISODate;
 }
 
+/* ------------------------------------------------------- Assistant */
+
+export type AssistantProvider = "anthropic" | "openai";
+export type AssistantProviderSetting = "auto" | AssistantProvider;
+
+export interface AssistantConfig {
+  provider_setting: AssistantProviderSetting;
+  active_provider: AssistantProvider | null;
+  model: string | null;
+  ready: boolean;
+  detail: string;
+  providers: { key: AssistantProvider; name: string; connected: boolean; model: string | null }[];
+  can_configure: boolean;
+  label: string;
+}
+
+export interface ChatConversation {
+  id: string;
+  title: string;
+  created_at: ISODate;
+  updated_at: ISODate;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversation_id: string;
+  role: "user" | "assistant";
+  content: string;
+  status: "pending" | "complete" | "error";
+  provider: string | null;
+  model: string | null;
+  tools_used: string[];
+  error: string | null;
+  created_at: ISODate;
+  completed_at: ISODate | null;
+}
+
+export interface ChatConversationDetail {
+  conversation: ChatConversation;
+  messages: ChatMessage[];
+}
+
 /* --------------------------------------- Notifications, logs, settings */
 
 export type Severity = "debug" | "info" | "warning" | "error" | "critical";

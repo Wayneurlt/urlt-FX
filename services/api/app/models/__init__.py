@@ -1,3 +1,4 @@
+from app.models.assistant import ChatConversation, ChatMessage
 from app.models.auth import LoginAttempt, Role, User, UserSession
 from app.models.bots import Bot, BotConfig, StrategyVersion
 from app.models.risk import CircuitBreakerRow, RiskConfigVersion, RiskDecisionRow, RiskReservation, RiskState
@@ -39,6 +40,8 @@ __all__ = [
     "BacktestTrade",
     "Bot",
     "BotConfig",
+    "ChatConversation",
+    "ChatMessage",
     "CircuitBreakerRow",
     "Dataset",
     "Deal",

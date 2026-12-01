@@ -3,6 +3,10 @@ import type {
   BotKind,
   AiAnalyzeRequest,
   AiAnalyzeResponse,
+  AssistantConfig,
+  AssistantProviderSetting,
+  ChatConversation,
+  ChatConversationDetail,
   AuthResponse,
   BacktestDetail,
   BacktestLedgerRow,
@@ -187,6 +191,17 @@ export const integrationsApi = {
   update: (key: string, body: IntegrationUpdate) => api.put<Integration>(`/integrations/${enc(key)}`, body),
   test: (key: string) => api.post<Integration>(`/integrations/${enc(key)}/test`),
   analyze: (body: AiAnalyzeRequest) => api.post<AiAnalyzeResponse>("/ai/analyze", body),
+};
+
+/* ------------------------------------------------------- Assistant */
+export const assistantApi = {
+  config: () => api.get<AssistantConfig>("/assistant/config"),
+  setProvider: (provider: AssistantProviderSetting) => api.put<AssistantConfig>("/assistant/config", { provider }),
+  conversations: () => api.get<ChatConversation[]>("/assistant/conversations"),
+  conversation: (id: string) => api.get<ChatConversationDetail>(`/assistant/conversations/${enc(id)}`),
+  deleteConversation: (id: string) => api.delete<{ deleted: boolean }>(`/assistant/conversations/${enc(id)}`),
+  send: (content: string, conversationId: string | null) =>
+    api.post<ChatConversationDetail>("/assistant/messages", { content, conversation_id: conversationId }),
 };
 
 /* --------------------------------------- Notifications, logs, settings */

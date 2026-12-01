@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1 import auth, backtests, bots, misc, risk, system, trading
+from app.api.v1 import assistant, auth, backtests, bots, misc, risk, system, trading
 from app.bootstrap import bootstrap
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
@@ -66,6 +66,7 @@ def create_app() -> FastAPI:
         risk.router,
         backtests.router,
         misc.router,
+        assistant.router,
     ):
         app.include_router(r, prefix=API_PREFIX)
     return app

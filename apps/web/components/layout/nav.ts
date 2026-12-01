@@ -7,6 +7,7 @@ import {
   History,
   LayoutDashboard,
   ListChecks,
+  MessageSquare,
   Newspaper,
   Plug,
   Settings,
@@ -25,6 +26,7 @@ export interface NavItem {
 /** Portfolio view: everything across both bots. */
 export const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/assistant", label: "Assistant", icon: MessageSquare },
   { href: "/bots", label: "Trading Bots", icon: Bot },
   { href: "/positions", label: "Open Positions", icon: Activity },
   { href: "/trades", label: "Trade History", icon: History },
@@ -52,6 +54,7 @@ export function workspaceNav(botId: string): NavItem[] {
 /** Account-wide pages shown under a bot workspace (risk is shared by both bots). */
 export const SHARED_NAV: NavItem[] = [
   { href: "/dashboard", label: "Portfolio dashboard", icon: LayoutDashboard },
+  { href: "/assistant", label: "Assistant", icon: MessageSquare },
   { href: "/risk", label: "Risk Management", icon: ShieldAlert },
   { href: "/market", label: "Market & News", icon: Newspaper },
   { href: "/integrations", label: "Integrations", icon: Plug },
