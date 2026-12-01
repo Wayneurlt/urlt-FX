@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { dashboardApi } from "@/lib/api/endpoints";
 import { qk } from "@/lib/query-keys";
 import { Section } from "@/components/common/misc";
-import { EmptyState, ErrorState, LoadingBlock } from "@/components/common/states";
+import { EmptyState, ErrorState, LoadingBlock, StaleNotice } from "@/components/common/states";
 import { DrawdownChart, LineSeriesChart, SignedBarChart } from "@/components/common/charts";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -55,12 +55,12 @@ export function DateRangeFilter({
         <Label htmlFor="range-start" className="sr-only">
           Start date
         </Label>
-        <Input id="range-start" type="date" className="h-7 w-36 text-xs" value={start} onChange={(e) => setStart(e.target.value)} />
+        <Input id="range-start" type="date" className="h-7 w-36 text-xs" value={start} max={end || undefined} onChange={(e) => setStart(e.target.value)} />
         <span className="text-xs text-muted-foreground">to</span>
         <Label htmlFor="range-end" className="sr-only">
           End date
         </Label>
-        <Input id="range-end" type="date" className="h-7 w-36 text-xs" value={end} onChange={(e) => setEnd(e.target.value)} />
+        <Input id="range-end" type="date" className="h-7 w-36 text-xs" value={end} min={start || undefined} onChange={(e) => setEnd(e.target.value)} />
       </div>
     </div>
   );
@@ -84,10 +84,13 @@ export function DashboardChartsPanel() {
       </div>
       {charts.isLoading ? (
         <LoadingBlock rows={6} />
+      ) : charts.data ? (
+        <>
+          {charts.error ? <StaleNotice error={charts.error} onRetry={() => void charts.refetch()} /> : null}
+          <ChartsGrid data={charts.data} dt={t.dt} date={t.date} />
+        </>
       ) : charts.error ? (
         <ErrorState error={charts.error} onRetry={() => void charts.refetch()} />
-      ) : charts.data ? (
-        <ChartsGrid data={charts.data} dt={t.dt} date={t.date} />
       ) : null}
     </div>
   );

@@ -20,7 +20,10 @@ type LoginValues = z.infer<typeof schema>;
 
 /** Only allow same-site relative redirects. */
 export function safeNext(next: string | null | undefined): string {
-  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/login") || next === "/") return "/dashboard";
+  // Browsers treat "/\host" like "//host", so backslashes are rejected along with protocol-relative URLs.
+  if (!next || !next.startsWith("/") || next.startsWith("//") || next.includes("\\") || next.startsWith("/login") || next === "/") {
+    return "/dashboard";
+  }
   return next;
 }
 

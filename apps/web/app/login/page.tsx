@@ -1,14 +1,34 @@
 "use client";
 import * as React from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useQuery } from "@tanstack/react-query";
 import { CandlestickChart } from "lucide-react";
-import { LoginForm } from "@/features/auth/login-form";
+import { LoginForm, safeNext } from "@/features/auth/login-form";
+import { authApi } from "@/lib/api/endpoints";
+import { qk } from "@/lib/query-keys";
 
 function LoginInner() {
   const router = useRouter();
   const params = useSearchParams();
+  const next = params.get("next");
   const prefetch = React.useCallback((to: string) => router.prefetch(to), [router]);
-  return <LoginForm next={params.get("next")} onSuccess={(to) => router.replace(to)} onPrefetch={prefetch} />;
+
+  // Already signed in (e.g. opened /login in a new tab): skip the form. Always re-check with the
+  // server so a cached-but-expired session can't bounce the user between /login and the app.
+  const me = useQuery({ queryKey: qk.me, queryFn: authApi.me, retry: false, refetchOnMount: "always", staleTime: 0 });
+  const signedIn = me.status === "success" && !me.isFetching;
+  React.useEffect(() => {
+    if (signedIn) router.replace(safeNext(next));
+  }, [signedIn, router, next]);
+
+  if (signedIn) {
+    return (
+      <p role="status" aria-live="polite" className="py-6 text-sm text-muted-foreground">
+        Signed in. Redirecting…
+      </p>
+    );
+  }
+  return <LoginForm next={next} onSuccess={(to) => router.replace(to)} onPrefetch={prefetch} />;
 }
 
 export default function LoginPage() {

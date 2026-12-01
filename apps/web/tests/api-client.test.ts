@@ -29,6 +29,19 @@ describe("API client", () => {
     expect((err as ApiError).requiredConfirmText).toBe("LIQUIDATE");
   });
 
+  it("never shows a proxy's HTML error page as the message", async () => {
+    mockFetch({
+      "GET /down": () => new Response("<!DOCTYPE html><html><body>Bad gateway</body></html>", { status: 502, headers: { "Content-Type": "text/html" } }),
+      "GET /odd": () => new Response("<html>teapot</html>", { status: 418 }),
+      "GET /plain": () => new Response("rate limited upstream", { status: 400 }),
+    });
+    const down = (await api.get("/down").catch((e: unknown) => e)) as ApiError;
+    expect(down.status).toBe(502);
+    expect(down.message).toMatch(/API server is unavailable/);
+    expect(((await api.get("/odd").catch((e: unknown) => e)) as ApiError).message).toBe("Request failed (418)");
+    expect(((await api.get("/plain").catch((e: unknown) => e)) as ApiError).message).toBe("rate limited upstream");
+  });
+
   it("buildQuery skips empty values", () => {
     expect(buildQuery({ a: "1", b: "", c: undefined, d: null, e: false, f: 0 })).toBe("?a=1&e=false&f=0");
     expect(buildQuery({})).toBe("");

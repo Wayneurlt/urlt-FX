@@ -106,6 +106,21 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * Message for an error response without the backend's JSON envelope, e.g. the proxy's HTML
+ * 502/504 page when the backend is down or API_ORIGIN is wrong. Never echoes HTML to the user.
+ */
+function fallbackMessage(status: number, data: unknown): string {
+  if (status === 502 || status === 503 || status === 504) {
+    return `The API server is unavailable (HTTP ${status}). Check that the backend is running and reachable.`;
+  }
+  if (typeof data === "string") {
+    const text = data.trim();
+    if (text && text.length <= 200 && !text.startsWith("<")) return text;
+  }
+  return `Request failed (${status})`;
+}
+
 /** Hook invoked on any 401 so the app can redirect to /login. */
 let unauthorizedHandler: (() => void) | null = null;
 export function onUnauthorized(handler: (() => void) | null): void {
@@ -150,13 +165,10 @@ export async function apiRequest<T>(method: Method, path: string, opts: RequestO
   }
 
   if (!res.ok) {
-    const env = (data as ApiErrorBody | null)?.error;
-    const err = new ApiError(
-      res.status,
-      env?.code ?? `http_${res.status}`,
-      env?.message ?? (typeof data === "string" && data ? data : `Request failed (${res.status})`),
-      env?.details ?? null,
-    );
+    const env = data && typeof data === "object" ? (data as ApiErrorBody).error : undefined;
+    const err = env
+      ? new ApiError(res.status, env.code ?? `http_${res.status}`, env.message ?? `Request failed (${res.status})`, env.details ?? null)
+      : new ApiError(res.status, `http_${res.status}`, fallbackMessage(res.status, data), null);
     if (res.status === 401 && unauthorizedHandler && !path.startsWith("/auth/login")) unauthorizedHandler();
     throw err;
   }

@@ -2,6 +2,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { CandlestickChart, Layers } from "lucide-react";
 import { AppHeader } from "./app-header";
 import { NAV_ITEMS, SHARED_NAV, isActive, workspaceNav, type NavItem } from "./nav";
@@ -9,6 +10,7 @@ import { BOT_IDENTITIES, botIdentity, workspaceFromPath, workspaceHref } from "@
 import { useMe, SessionProvider } from "@/hooks/use-auth";
 import { onUnauthorized, isApiError } from "@/lib/api/client";
 import { ErrorState, LoadingBlock } from "@/components/common/states";
+import { qk } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 
 function NavList({
@@ -140,13 +142,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const me = useMe();
+  const qc = useQueryClient();
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
 
   React.useEffect(() => {
-    onUnauthorized(() => router.replace(`/login?next=${encodeURIComponent(pathname)}`));
+    onUnauthorized(() => {
+      // Drop the cached session so /login doesn't treat the expired user as still signed in.
+      qc.removeQueries({ queryKey: qk.me });
+      router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+    });
     return () => onUnauthorized(null);
-  }, [router, pathname]);
+  }, [qc, router, pathname]);
 
   const unauthorized = isApiError(me.error) && me.error.status === 401;
   React.useEffect(() => {

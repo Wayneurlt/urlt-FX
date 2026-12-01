@@ -68,7 +68,7 @@ export function LineSeriesChart<T extends object>({
   xFormatter?: Fmt;
   emptyText?: string;
 }) {
-  if (!data.length) return <EmptyState title={emptyText} className="py-10" />;
+  if (!data?.length) return <EmptyState title={emptyText} className="py-10" />;
   return (
     <ChartFrame height={height} label={label}>
       <LineChart data={data as unknown as Record<string, unknown>[]} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
@@ -119,7 +119,7 @@ export function SignedBarChart<T extends object>({
   layout?: "horizontal" | "vertical";
   emptyText?: string;
 }) {
-  if (!data.length) return <EmptyState title={emptyText} className="py-10" />;
+  if (!data?.length) return <EmptyState title={emptyText} className="py-10" />;
   const vertical = layout === "vertical";
   return (
     <ChartFrame height={height} label={label}>
@@ -168,7 +168,7 @@ export function DrawdownChart<T extends object>({
   height?: number;
   xFormatter?: Fmt;
 }) {
-  if (!data.length) return <EmptyState title="No drawdown data for this range" className="py-10" />;
+  if (!data?.length) return <EmptyState title="No drawdown data for this range" className="py-10" />;
   // Drawdown is plotted as a negative percentage below zero.
   const plotted = data.map((d) => {
     const v = Number((d as Record<string, unknown>)[yKey]);

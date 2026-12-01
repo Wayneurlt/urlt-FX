@@ -64,7 +64,24 @@ export function EmptyState({
   );
 }
 
-/** Renders loading / error / content for a TanStack Query result. */
+/** A background refresh failed but earlier data is still on screen. */
+export function StaleNotice({ error, onRetry, className }: { error: unknown; onRetry?: () => void; className?: string }) {
+  return (
+    <div role="status" className={cn("flex items-center gap-2 rounded-md border border-warning/40 bg-warning/5 px-3 py-1.5 text-xs", className)}>
+      <AlertTriangle className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
+      <span className="min-w-0 flex-1">
+        Showing the last loaded data. Refresh failed: <span className="text-muted-foreground">{errorMessage(error)}</span>
+      </span>
+      {onRetry ? (
+        <Button size="xs" variant="outline" onClick={onRetry}>
+          Retry
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Renders loading / error / content for a TanStack Query result. Keeps stale data visible if a refetch fails. */
 export function QueryState<T>({
   query,
   children,
@@ -77,7 +94,14 @@ export function QueryState<T>({
   rows?: number;
 }) {
   if (query.isLoading) return <>{loading ?? <LoadingBlock rows={rows} />}</>;
-  if (query.error) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
-  if (query.data === undefined) return <LoadingBlock rows={rows} />;
-  return <>{children(query.data)}</>;
+  if (query.data === undefined) {
+    if (query.error) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
+    return <LoadingBlock rows={rows} />;
+  }
+  return (
+    <>
+      {query.error ? <StaleNotice error={query.error} onRetry={() => void query.refetch()} className="mb-2" /> : null}
+      {children(query.data)}
+    </>
+  );
 }

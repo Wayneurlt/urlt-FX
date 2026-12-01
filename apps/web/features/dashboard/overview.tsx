@@ -6,7 +6,7 @@ import { ArrowRight } from "lucide-react";
 import { dashboardApi } from "@/lib/api/endpoints";
 import { qk, REFETCH } from "@/lib/query-keys";
 import { PageHeader, Section, StatCard } from "@/components/common/misc";
-import { EmptyState, ErrorState, LoadingBlock } from "@/components/common/states";
+import { EmptyState, ErrorState, LoadingBlock, StaleNotice } from "@/components/common/states";
 import {
   BotStatusBadge,
   DataSourceBadge,
@@ -165,14 +165,15 @@ export function Overview() {
       <PageHeader title="Dashboard" description="Portfolio view across both bots: account, performance and active operations." />
       {summary.isLoading ? (
         <OverviewSkeleton />
-      ) : summary.error ? (
-        <ErrorState error={summary.error} onRetry={() => void summary.refetch()} />
       ) : summary.data ? (
         <>
+          {summary.error ? <StaleNotice error={summary.error} onRetry={() => void summary.refetch()} /> : null}
           <BotWorkspaceCards bots={summary.data.bots} />
           <AccountCards summary={summary.data} />
           <PerformanceCards perf={summary.data.performance} currency={summary.data.account.currency} />
         </>
+      ) : summary.error ? (
+        <ErrorState error={summary.error} onRetry={() => void summary.refetch()} />
       ) : null}
 
       <DashboardChartsPanel />

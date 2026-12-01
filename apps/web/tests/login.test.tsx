@@ -71,6 +71,7 @@ describe("LoginForm", () => {
   it("only allows relative same-site redirects", () => {
     expect(safeNext("https://evil.example")).toBe("/dashboard");
     expect(safeNext("//evil.example")).toBe("/dashboard");
+    expect(safeNext("/\\evil.example")).toBe("/dashboard");
     expect(safeNext("/risk")).toBe("/risk");
     expect(safeNext(null)).toBe("/dashboard");
     expect(safeNext("/")).toBe("/dashboard");
