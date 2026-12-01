@@ -31,6 +31,7 @@ export interface User {
   username: string;
   role: Role;
   timezone: string;
+  display_name?: string | null;
 }
 
 export interface AuthResponse {

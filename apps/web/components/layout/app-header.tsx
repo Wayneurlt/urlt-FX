@@ -49,13 +49,14 @@ export function AppHeader({ onToggleSidebar }: { onToggleSidebar: () => void }) 
   }
 
   return (
-    <header
-      className={cn(
-        "sticky top-0 z-30 border-b bg-surface/95 backdrop-blur",
-        live ? "border-live/70 shadow-[inset_0_2px_0_0_var(--color-live)]" : "border-border",
-      )}
-    >
-      <div className="flex h-12 items-center gap-2 px-2 sm:gap-3 sm:px-3">
+    <header className="sticky top-0 z-30 bg-background/85 px-3 pt-3 pb-1 backdrop-blur sm:px-5 lg:px-7">
+      <div
+        className={cn(
+          "overflow-hidden rounded-2xl bg-surface shadow-card",
+          live ? "ring-2 ring-live/70" : "ring-1 ring-border/60",
+        )}
+      >
+      <div className="flex h-14 items-center gap-2 px-2 sm:gap-3 sm:px-3">
         <Button variant="ghost" size="icon" onClick={onToggleSidebar} aria-label="Toggle navigation">
           <Menu />
         </Button>
@@ -150,21 +151,22 @@ export function AppHeader({ onToggleSidebar }: { onToggleSidebar: () => void }) 
               ) : null}
             </Link>
           </Button>
-          <span className="hidden text-xs text-muted-foreground sm:inline">
+          <span className="hidden text-xs text-muted-foreground sm:inline lg:hidden">
             {user.username} <span className="opacity-70">({user.role})</span>
           </span>
-          <Button variant="ghost" size="sm" onClick={logout} disabled={loggingOut} aria-label="Log out">
+          <Button variant="outline" size="sm" onClick={logout} disabled={loggingOut} aria-label="Log out">
             <LogOut />
-            <span className="hidden sm:inline">Logout</span>
+            <span className="hidden text-[11px] uppercase tracking-[0.12em] sm:inline">Logout</span>
           </Button>
         </div>
       </div>
       {live ? (
-        <div className="border-t border-live/40 bg-live/10 px-3 py-1 text-xs font-medium text-live" role="status">
+        <div className="border-t border-live/40 bg-live/10 px-4 py-1.5 text-xs font-semibold text-live" role="status">
           LIVE TRADING — orders are sent to the real broker account
           {s?.broker.account_id ? <span className="num"> ({s.broker.account_id})</span> : null}.
         </div>
       ) : null}
+      </div>
     </header>
   );
 }
