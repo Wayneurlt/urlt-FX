@@ -6,10 +6,13 @@ it sends an order.
 
 from __future__ import annotations
 
+import logging
+import time
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.db.base import utcnow
@@ -110,6 +113,10 @@ def record_from_row(row: TradingCycle) -> CycleRecord:
     )
 
 
+log = logging.getLogger("execution_store")
+SAVE_ATTEMPTS = 3  # a dropped connection to a remote DB usually succeeds on the next try
+
+
 class DbExecutionStore:
     def __init__(self, s: Session, environment: Environment, actor: str = "system") -> None:
         self.s = s
@@ -117,11 +124,21 @@ class DbExecutionStore:
         self.actor = actor
 
     def save(self, c: CycleRecord) -> None:
-        try:
-            self._save(c)
-        except Exception:
-            self.s.rollback()
-            raise
+        """Write the cycle's full state. Each attempt rewrites everything from ``c``, so retrying
+        after a dropped connection is safe; only a persistent failure reaches the caller."""
+        for attempt in range(1, SAVE_ATTEMPTS + 1):
+            try:
+                self._save(c)
+                return
+            except OperationalError:
+                self.s.rollback()
+                if attempt == SAVE_ATTEMPTS:
+                    raise
+                log.warning("saving cycle %s failed (attempt %d); retrying", c.id, attempt)
+                time.sleep(attempt)
+            except Exception:
+                self.s.rollback()
+                raise
 
     def _save(self, c: CycleRecord) -> None:
         s = self.s

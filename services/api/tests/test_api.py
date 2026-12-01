@@ -638,3 +638,190 @@ def test_data_blips_block_at_once_but_notify_only_if_they_last(api):
             .first()
             .critical
         )
+
+
+def test_worker_supervisor_restarts_a_crashed_or_hung_worker(monkeypatch):
+    from app.workers import runner
+
+    codes = [runner.EXIT_HUNG, 1, 0]  # hung tick, crash, then a clean stop
+    launched = []
+
+    class FakeChild:
+        def __init__(self, args, stdin=None, env=None):
+            launched.append(args)
+            self.code = codes.pop(0)
+
+        def wait(self):
+            return self.code
+
+        def poll(self):
+            return self.code
+
+    monkeypatch.setattr(runner.subprocess, "Popen", FakeChild)
+    monkeypatch.setattr(runner.threading.Event, "wait", lambda self, timeout=None: False)
+    monkeypatch.setattr(runner.signal, "signal", lambda *a: None)
+    runner.supervise()
+    assert len(launched) == 3 and all(a[-1] == "--child" for a in launched)
+
+
+def test_worker_watchdog_covers_the_heartbeat_too(monkeypatch):
+    """A heartbeat stuck on a dead DB socket froze trading for 29 minutes unseen by the watchdog."""
+    from app.workers import runner
+
+    seen = []
+    monkeypatch.setattr(runner, "run_tick", lambda: {})
+
+    def heartbeat(info):
+        seen.append(runner.tick_started is not None)  # watchdog clock must still be running here
+        runner.stop_event.set()
+
+    monkeypatch.setattr(runner, "heartbeat", heartbeat)
+    runner.stop_event.clear()
+    try:
+        runner.trading_loop()
+    finally:
+        runner.stop_event.clear()
+    assert seen == [True] and runner.tick_started is None
+
+
+def test_scratch_results_do_not_count_as_consecutive_losses(db):
+    """Two -$0.02/-$0.03 time-outs plus one real loss paused the News bot as '3 losses in a row'."""
+    from datetime import timedelta
+
+    from app.db.base import session_scope, utcnow
+    from app.models import TradingCycle
+    from app.services.risk_service import consecutive_losses
+    from trading.interfaces.types import Environment
+
+    t0 = utcnow() - timedelta(hours=3)
+    with session_scope() as s:
+        for k, (pnl, risk) in enumerate([(-2.04, 3.1), (-0.02, 3.1), (-0.03, 3.1)]):
+            s.add(
+                TradingCycle(
+                    id=f"c{k}",
+                    kind="dual_entry",
+                    bot_id="news-volatility",
+                    magic=1001,
+                    strategy_version="1",
+                    trigger_type="volatility",
+                    signal_key=f"k{k}",
+                    symbol="EURUSD",
+                    environment="live",
+                    state="completed",
+                    active=False,
+                    planned_risk=risk,
+                    realized_pnl=pnl,
+                    closed_at=t0 + timedelta(minutes=10 * k),
+                )
+            )
+    with session_scope() as s:
+        assert consecutive_losses(s, Environment.LIVE, "news-volatility", None) == 1
+        s.add(
+            TradingCycle(
+                id="c9",
+                kind="dual_entry",
+                bot_id="news-volatility",
+                magic=1001,
+                strategy_version="1",
+                trigger_type="volatility",
+                signal_key="k9",
+                symbol="EURUSD",
+                environment="live",
+                state="completed",
+                active=False,
+                planned_risk=3.1,
+                realized_pnl=-1.5,
+                closed_at=utcnow(),
+            )
+        )
+    with session_scope() as s:
+        assert consecutive_losses(s, Environment.LIVE, "news-volatility", None) == 2
+
+
+def test_supervisor_kills_a_frozen_worker_and_restarts_it(monkeypatch):
+    """A blocking MT5 call froze every thread of the worker (watchdog included) for 2.5 hours."""
+    from app.workers import runner
+
+    launched, killed = [], []
+
+    class Frozen:
+        def __init__(self, args, stdin=None, env=None):
+            launched.append(env[runner.ALIVE_ENV])
+            self.code = None if len(launched) == 1 else 0  # first child hangs, second exits cleanly
+
+        def poll(self):
+            return self.code
+
+        def wait(self):
+            return self.code
+
+        def kill(self):
+            killed.append(True)
+            self.code = -9
+
+    monkeypatch.setattr(runner.subprocess, "Popen", Frozen)
+    monkeypatch.setattr(runner.threading.Event, "wait", lambda self, timeout=None: False)
+    monkeypatch.setattr(runner.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(runner, "STARTUP_GRACE_SECONDS", -1.0)  # never touched the alive file
+    runner.supervise()
+    assert killed == [True] and len(launched) == 2
+
+
+def test_trades_locked_at_break_even_free_their_risk_budget(db):
+    """Open trades with stops at/through entry blocked new entries as if still fully at risk."""
+    from app.db.base import session_scope, utcnow
+    from app.models import PositionLeg, RiskReservation, TradingCycle
+    from app.services.risk_service import open_items
+    from trading.interfaces.types import Environment
+
+    def cycle(cid, side, fill, sl):
+        s.add(
+            TradingCycle(
+                id=cid,
+                kind="single",
+                bot_id="daily-trading",
+                magic=2001,
+                strategy_version="1",
+                trigger_type="daily_signal",
+                signal_key=cid,
+                symbol="XAUUSD",
+                environment="live",
+                state="open",
+                active=True,
+                planned_risk=3.5,
+            )
+        )
+        s.add(
+            PositionLeg(
+                id=f"{cid}:{side}",
+                cycle_id=cid,
+                side=side,
+                client_order_id=f"o{cid}",
+                status="open",
+                intent_status="filled",
+                requested_volume=0.01,
+                filled_volume=0.01,
+                fill_price=fill,
+                confirmed_sl=sl,
+                fill_time=utcnow(),
+            )
+        )
+        s.add(
+            RiskReservation(
+                environment="live",
+                cycle_id=cid,
+                bot_id="daily-trading",
+                bot_kind="daily_trading",
+                symbol="XAUUSD",
+                base_currency="XAU",
+                quote_currency="USD",
+                planned_risk=3.5,
+            )
+        )
+
+    with session_scope() as s:
+        cycle("locked-buy", "BUY", 3900.0, 3900.05)  # stop above entry: locked profit
+        cycle("at-risk-sell", "SELL", 3900.0, 3903.5)  # stop above entry: real risk
+    with session_scope() as s:
+        risk = {i.ref_id: i.planned_risk for i in open_items(s, Environment.LIVE)}
+    assert risk == {"locked-buy": 0.0, "at-risk-sell": 3.5}
