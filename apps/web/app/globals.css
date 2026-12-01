@@ -1,53 +1,67 @@
 @import "tailwindcss";
 
-/* Dark-first trading terminal palette. Accent colours are deliberately restrained. */
+/*
+ * Light operations palette: warm off-white canvas, white cards, deep teal for structure and
+ * mustard gold for the primary call to action. Status colours are darkened enough to keep
+ * 4.5:1 contrast as small text on white.
+ */
 @theme {
-  --color-background: #0b0f14;
-  --color-foreground: #e3e8ef;
-  --color-surface: #11161d;
-  --color-surface-2: #161c25;
-  --color-muted: #1b222c;
-  --color-muted-foreground: #8b97a8;
-  --color-border: #232c38;
-  --color-input: #2a3442;
-  --color-ring: #5b8def;
+  --color-background: #eceee9;
+  --color-foreground: #1f2b28;
+  --color-surface: #ffffff;
+  --color-surface-2: #f4f6f2;
+  --color-muted: #eef1ec;
+  --color-muted-foreground: #5d6b66;
+  --color-border: #e0e4dd;
+  --color-input: #d6dcd4;
+  --color-ring: #3f5e57;
 
-  --color-primary: #4f7fd9;
-  --color-primary-foreground: #f5f8ff;
-  --color-secondary: #1f2733;
-  --color-secondary-foreground: #d5dce6;
+  --color-primary: #3f5e57;
+  --color-primary-foreground: #f6f8f5;
+  --color-secondary: #eef1ec;
+  --color-secondary-foreground: #2c3a36;
+  --color-accent: #e6b43c;
+  --color-accent-foreground: #2a2517;
 
-  --color-profit: #3fb68b;
-  --color-loss: #e5605c;
-  --color-warning: #d9a441;
-  --color-info: #5aa2d6;
-  --color-live: #d64545;
-  --color-paper: #c9a227;
-  --color-sim: #6f86a6;
+  /* Sidebar: the dark teal rail. */
+  --color-sidebar: #3f5e57;
+  --color-sidebar-foreground: #f3f6f2;
+  --color-sidebar-muted: #b5c7c1;
+  --color-sidebar-hover: #4b6c64;
+
+  --color-profit: #1b7f55;
+  --color-loss: #c2412f;
+  --color-warning: #9a6a00;
+  --color-info: #2f6f9f;
+  --color-live: #c63c3c;
+  --color-paper: #94700a;
+  --color-sim: #56697f;
 
   /* Bot identity colours: one per bot, used for workspace accents and bot chips everywhere. */
-  --color-bot-nv: #a78bfa;
-  --color-bot-daily: #2dd4bf;
+  --color-bot-nv: #6d4fc7;
+  --color-bot-daily: #0f7f76;
 
-  --color-destructive: #c94a4a;
-  --color-destructive-foreground: #fff5f5;
+  --color-destructive: #c2412f;
+  --color-destructive-foreground: #fff7f5;
 
-  --chart-1: #3987e5;
-  --chart-2: #d95926;
-  --chart-3: #199e70;
-  --chart-4: #c98500;
-  --chart-5: #e5605c;
+  --chart-1: #3f5e57;
+  --chart-2: #d9a12a;
+  --chart-3: #2f6f9f;
+  --chart-4: #c0623b;
+  --chart-5: #c2412f;
+
+  --shadow-card: 0 1px 2px rgb(31 43 40 / 0.04), 0 10px 28px -14px rgb(31 43 40 / 0.18);
 
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
 }
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 }
 
 html,
@@ -58,13 +72,16 @@ body {
   font-feature-settings: "tnum" 1, "cv11" 1;
 }
 
-* {
-  border-color: var(--color-border);
+/* In the base layer so border-color utilities (badge outlines, bot accents) can override it. */
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
 }
 
+/* Figures: sans with tabular digits so columns still line up. */
 .num {
   font-variant-numeric: tabular-nums;
-  font-family: var(--font-mono);
 }
 
 :focus-visible {
@@ -77,7 +94,7 @@ body {
   height: 8px;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2a3442;
+  background: #c9d0c7;
   border-radius: 4px;
 }
 ::-webkit-scrollbar-track {

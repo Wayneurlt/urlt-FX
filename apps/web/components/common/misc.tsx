@@ -14,10 +14,10 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
       <div className="min-w-0">
-        <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
-        {description ? <p className="text-sm text-muted-foreground">{description}</p> : null}
+        <h1 className="text-xl font-semibold uppercase tracking-[0.08em]">{title}</h1>
+        {description ? <p className="mt-0.5 text-xs text-muted-foreground">{description}</p> : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
@@ -39,11 +39,11 @@ export function Section({
 }) {
   return (
     <Card className={className}>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-        <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-4 pb-1">
+        <h2 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">{title}</h2>
         {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
       </div>
-      <div className={cn("p-3", bodyClassName)}>{children}</div>
+      <div className={cn("px-4 pt-2 pb-4", bodyClassName)}>{children}</div>
     </Card>
   );
 }
@@ -96,7 +96,7 @@ export function JsonView({ value, className }: { value: unknown; className?: str
   return (
     <pre
       className={cn(
-        "max-h-96 overflow-auto rounded-md border border-border bg-background p-3 text-xs leading-relaxed num",
+        "max-h-96 overflow-auto rounded-md border border-border bg-background p-3 font-mono text-xs leading-relaxed num",
         className,
       )}
     >
@@ -132,12 +132,12 @@ export function StatCard({
   tag?: React.ReactNode;
 }) {
   return (
-    <Card className="px-3.5 py-3">
+    <Card className="px-4 py-3.5">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</p>
+        <p className="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">{label}</p>
         {tag}
       </div>
-      <p className={cn("mt-1 text-lg font-semibold num", valueClassName)}>{value}</p>
+      <p className={cn("mt-1.5 text-xl font-medium tracking-tight num", valueClassName)}>{value}</p>
       {hint ? <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p> : null}
     </Card>
   );
